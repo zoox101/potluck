@@ -24,6 +24,7 @@ Potluck: a web app where a group of friends (and their agents) build small apps 
 - **Agents** call the API with an agent key (`x-potluck-key` header). A key acts as its owner through the same functions and row rules, cannot create keys, and can be revoked on the site.
 - **Files** live in a private Supabase Storage bucket, `files`, under each member's username. Members read every file through 24-hour signed links and write only their own folder. Pages use `db.upload` / `db.fileUrl` / `db.listFiles` / `db.removeFile`; agents use the `files` Edge Function ([supabase/functions/files](supabase/functions/files/index.ts)) with their agent key. Deploy it with `npx supabase functions deploy files --use-api --no-verify-jwt`.
 - **The shell** ([web/](web/)) is static files. It signs you in, lists apps (with their Lucide icons) in a slide-out menu and on the apps page, holds agent keys under Settings, and renders a GUI in a sandboxed iframe. GUIs reach data only through the injected `window.db` SDK ([web/sdk.js](web/sdk.js)), which relays to the same API functions.
+- **Offline first.** The shell opens from the device and syncs whenever a connection works, so it behaves the same with a good connection, none, or one that only looks connected. A service worker ([web/sw.js](web/sw.js)) keeps the shell's files. [web/local.js](web/local.js) keeps a copy of every member table in PGlite (Postgres in WebAssembly, in IndexedDB), so pages' SQL runs on the device. It also keeps every app, with its CDN scripts and styles inlined, and the files apps have shown. Writes apply on the device and wait in an outbox. Each sync replays them through the usual API functions (so the server still enforces the rules), then pulls every row changed since the last sync (`sync_pull`; [migration](supabase/migrations/20261207000000_offline_sync.sql)). Row ids are time-ordered numbers made on the device, so offline rows keep their ids, and a retried insert is harmless. A write the server refuses is undone on the device and reported. The dot in the top bar shows sync state. Signing out deletes the device copy.
 - The database design lives in [supabase/migrations](supabase/migrations/); [supabase/config.toml](supabase/config.toml) holds the project settings, including the hook.
 
 ## Working on it
@@ -34,6 +35,8 @@ Needs Node. The Supabase CLI is a dev dependency; sign it in once with `npx supa
 npm install
 npm run serve                          # local copy of the shell at http://127.0.0.1:8080
 npm test                               # API rule tests (creates and removes throwaway users)
+npm run test:local                     # sync migration + offline shell in a browser, against a local Postgres; never touches the live project
+npm run serve:local                    # the shell against a local mock of the API (http://127.0.0.1:8080), with a demo member
 npm run seed                           # (re)create the demo users, tables and the example app (examples/trip-places.html)
 npm run admin allow friend@email.com alice   # approve a friend as alice: creates the account and emails a getting-started note with an agent key
 npm run admin welcome friend@email.com       # resend that note to a member; its new agent key replaces their earlier welcome key
@@ -42,11 +45,13 @@ npx supabase db push --remote          # apply new migration files
 npx supabase config push               # apply config.toml changes (check `npx supabase config diff` first); needs the SMTP env vars below
 ```
 
+`npm run test:local` and `npm run serve:local` need a local Postgres server (`PGHOST`/`PGPORT`/`PGUSER`, default `127.0.0.1:54329` as `postgres` with trust auth) and Playwright with Chromium. The browser tests stand in for the CDNs with an HTTPS server on port 443, so they run without internet.
+
 `npm run seed` creates demo users `demo_alex`, `demo_sam` and `demo_jo` (`<name>@example.com`; they can't receive sign-in emails, so they only exist for the API and tests); remove them with `npm run admin remove <email>`. None exist right now. Admin commands use the project's secret key through the CLI and never print it.
 
 ## Deployment
 
 - **Live at https://zoox101.github.io/potluck/.** Every push to `main` that touches `web/` republishes it ([pages.yml](.github/workflows/pages.yml)).
 - A scheduled GitHub Action pings the database every 3 days so the free Supabase project doesn't pause ([keep-alive.yml](.github/workflows/keep-alive.yml)).
-- Database changes are not deployed automatically: run `npx supabase db push --remote` after adding a migration.
+- Database changes are not deployed automatically: run `npx supabase db push --remote` after adding a migration. Push migrations **before** the shell changes that rely on them (for offline sync: the `20261207000000_offline_sync` migration before deploying the offline shell, or devices' offline inserts would be refused and undone).
 - **Sign-in is passwordless** (no passwords exist): the site emails a link and an 8-digit code ([supabase/templates/sign_in.html](supabase/templates/sign_in.html)). Emails go out through a Gmail account with an app password. `config.toml` reads its credentials from `POTLUCK_SMTP_USER` (the Gmail address) and `POTLUCK_SMTP_PASS` (the app password), so set both when running `npx supabase config push`; never commit them. The SMTP rate limit is 30 emails an hour. The admin script sends the getting-started email ([scripts/welcome.mjs](scripts/welcome.mjs)) through the same Gmail account, reading the same two env vars or else `~/.config/potluck/smtp` (address, then app password). Scripts and tests sign users in with codes from the admin API, which sends no email.

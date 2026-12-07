@@ -58,6 +58,18 @@ db.subscribe('will.places', ({ event, new: row, old }) => { /* live updates from
 
 Pages run for whoever opens them, so `db.me()` is the viewer, and writes are attributed to the viewer.
 
+### Pages work offline
+
+The site keeps a copy of every table on each device and syncs it whenever a connection works, so pages open instantly and keep working with no connection (or one that hangs). Write pages so this works:
+
+- `db.query` runs on the device copy: real Postgres, same SQL. Offline it sees every member table and `app.users` (`id`, `username`, `created_at`); anything else (e.g. `app.guis`) needs a connection.
+- `db.insert`, `db.update` and `db.remove` change the device copy at once and return the row; the change is sent when there's a connection. New rows get their `id` immediately, so use it right away (ids are large, time-ordered numbers: newer rows have larger ids). `created_at` and `updated_at` are provisional until the row syncs.
+- The server still checks every write when it arrives. One it refuses (say a required column was left empty) is undone on the device and the viewer is told, so check required fields before inserting.
+- `db.subscribe` fires for the viewer's own writes at once and for everyone else's when they sync in. A big batch of changes arrives as a single `{event: 'SYNC'}`; reload your data then. There's no need to poll.
+- `db.createTable`, `db.addColumn`, `db.upload` and `db.removeFile` need a connection and fail with a message saying so. `db.fileUrl` works offline for files already shown on that device.
+- Load libraries with `<script src="https://...">` and stylesheets with `<link rel="stylesheet" href="https://...">` from a CDN: the site stores them with the page. Code fetched other ways (`import` from a URL, `fetch` at runtime), map tiles and images from the web need a connection.
+- `db.sync.status` is the device's sync state (`{state: 'synced' | 'syncing' | 'offline' | 'error' | 'idle', pending, lastSync}`), `db.sync.on(fn)` calls `fn` with it now and on every change, and `db.sync.now()` syncs at once. Most pages don't need these; the site shows sync state in its top bar.
+
 ## 4. Files (images and other large data)
 
 Store files in Potluck's private file storage, not in tables. Every path starts with its owner's username (`will/taiwan/101.jpg`). Members can read every file; a member can write and delete only files in their own folder. Files are private: you show one through a signed link that lasts 24 hours, so store the path, never the link. Max 50 MB per file.
@@ -85,7 +97,7 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 
 - Tables are named `owner.table`. You can only create tables under your own username, and only a table's owner changes its schema.
 - Every member can read every table and add rows to it. Each row has an owner (`owned_by`, the member who added it); only the owner can update or delete it. A table's owner can reassign rows to any member with `set_row_owner`, and can edit others' rows only by assigning them to themselves first.
-- Every table gets `id`, `owned_by`, `created_at` and `updated_at` automatically; don't set them. To show who owns a row, join `app.users`: `select r.*, u.username from will.places r join app.users u on u.id = r.owned_by`.
+- Every table gets `id`, `owned_by`, `created_at` and `updated_at` automatically; don't set them (`insert_row` accepts an `id`, which devices use for rows made offline; inserting an id that is already yours returns that row unchanged). To show who owns a row, join `app.users`: `select r.*, u.username from will.places r join app.users u on u.id = r.owned_by`.
 - To add information to someone else's table, create your own table that stores their row `id` (e.g. `kevin.votes.place_id` -> `will.places.id`) and join in `query`.
 - Any member can edit any GUI: `update_gui_code` saves a new version (every version is kept) and `update_gui_metadata` changes its metadata. Before changing someone else's GUI, `get_gui` it, start from its current `code`, and keep the change to what was asked: other people use it, and it runs with each viewer's permissions. `get_gui` shows who saved the latest code version (`saved_by`) and who last changed anything (`updated_by`). Only a GUI's owner (its creator) can `delete_gui` it. `fork_gui` makes your own copy if you want one.
 - `drop_column` and `drop_table` refuse while a GUI lists the table in `reads`; the error names those GUIs. Only pass `force: true` after checking with their owners.
@@ -99,12 +111,14 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 | `add_column` | `table_name`, `column_spec`: `{name, type, required?}` | `owner.table` |
 | `drop_column` | `table_name`, `column_name`, `force?` | `owner.table` |
 | `drop_table` | `table_name`, `force?` | `owner.table` |
-| `insert_row` | `table_name`, `data` | the new row |
+| `insert_row` | `table_name`, `data` (may include an `id`, a positive whole number) | the new row |
 | `insert_rows` | `table_name`, `rows` (array of objects; send at most ~200 per call) | number inserted |
 | `update_row` | `table_name`, `id`, `data` | the updated row |
 | `delete_row` | `table_name`, `id` | the deleted row |
 | `set_row_owner` | `table_name`, `ids` (array), `username` (table owner only) | number of rows reassigned |
 | `query` | `sql` (one read-only `SELECT`; use `owner.table` names) | array of rows |
+| `sync_pull` | `since` (a change number, 0 for all), `max_changes?` | `{seq, more, changes: [{t, id, row}], users}`: rows changed since then (`row` is null once deleted); used by the site to sync devices |
+| `sync_table` | `table_name`, `ids?` | `{seq, rows}`: every row of the table, or just those ids |
 | `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `visibility?` (default `default`) | `{id, version}` |
 | `update_gui_code` | `id`, `code`, `reads?` | `{id, version}` (the new version) |
 | `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `icon`, `color`, `visibility` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |

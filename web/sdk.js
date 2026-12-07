@@ -1,8 +1,10 @@
 // Injected into every GUI. GUIs run in a sandboxed iframe and reach the database
 // only through `window.db`, which forwards calls to the shell over postMessage.
+// The shell answers from the device copy of the database (local.js), so all of this works offline.
 export const SDK = `<script>
 (() => {
   let n = 0; const pending = {}; const subs = {};
+  let syncStatus = null; const syncFns = new Set();
   addEventListener('message', (e) => {
     if (e.source !== parent) return;
     const m = e.data || {};
@@ -11,13 +13,15 @@ export const SDK = `<script>
       m.error ? p.reject(new Error(m.error)) : p.resolve(m.data);
     }
     if (m.type === 'change' && subs[m.sub]) subs[m.sub](m.payload);
+    if (m.type === 'sync') { syncStatus = m.status; syncFns.forEach((fn) => { try { fn(m.status); } catch (err) { console.error(err); } }); }
   });
   const call = (method, args = {}) => new Promise((resolve, reject) => {
     const id = ++n; pending[id] = { resolve, reject };
     parent.postMessage({ type: 'call', id, method, args }, '*');
   });
-  // Files are private: show one with a short-lived signed link. fileUrl batches requests made in the
-  // same moment and reuses a link until it's within an hour of expiring (links last a day).
+  // Files are private. fileUrl gives a link for an <img> or the like: a blob: link to the copy kept on
+  // this device (fetched once, then available offline), or failing that a signed link that lasts a day.
+  // It batches requests made in the same moment and reuses links.
   const links = new Map(); let queue = null;
   const fileUrl = (path) => {
     const hit = links.get(path);
@@ -28,9 +32,11 @@ export const SDK = `<script>
         const batch = queue; queue = null;
         call('file_urls', { paths: [...batch.keys()] }).then((urls) => {
           for (const [p, waiters] of batch) {
-            const url = urls[p];
-            if (url) links.set(p, { url: Promise.resolve(url), until: Date.now() + 23 * 3600e3 });
-            waiters.forEach(([ok, fail]) => (url ? ok(url) : fail(new Error('File not found: ' + p))));
+            const got = urls[p];
+            const url = got instanceof Blob ? URL.createObjectURL(got) : typeof got === 'string' ? got : null;
+            if (url) links.set(p, { url: Promise.resolve(url), until: got instanceof Blob ? Infinity : Date.now() + 23 * 3600e3 });
+            else links.delete(p);
+            waiters.forEach(([ok, fail]) => (url ? ok(url) : fail(new Error(got?.error || 'File not found: ' + p))));
           }
         }, (err) => batch.forEach((waiters) => waiters.forEach(([, fail]) => fail(err))));
       }, 10);
@@ -54,9 +60,16 @@ export const SDK = `<script>
     fileUrl,
     listFiles: (folder = '') => call('file_list', { folder }),
     removeFile: (path) => call('file_remove', { path }),
+    // Sync state of this device: {state: 'synced' | 'syncing' | 'offline' | 'error' | 'idle', pending,
+    // lastSync, problems}. on(fn) calls fn now and on every change; now() syncs at once.
+    sync: {
+      get status() { return syncStatus; },
+      on(fn) { syncFns.add(fn); if (syncStatus) fn(syncStatus); return () => syncFns.delete(fn); },
+      now: () => call('sync_now'),
+    },
   };
 })();
 <\/script>`;
 
 // Methods a GUI may call. GUI management stays in the shell.
-export const ALLOWED = new Set(['query', 'insert_row', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe']);
+export const ALLOWED = new Set(['query', 'insert_row', 'insert_rows', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe', 'sync_now']);

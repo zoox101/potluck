@@ -1,0 +1,234 @@
+// The shell in a real browser (Chromium via Playwright) against the local mock API: npm run test:local
+// Covers starting up and using apps online, fully offline and on a network that hangs, syncing changes
+// both ways, writes the server refuses, retried writes, and signing out. Needs a local Postgres
+// (see server.mjs) and port 443 free for the CDN stand-in (cdn.mjs).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { buildDatabase, startServers, makeSession } from './server.mjs';
+import { startCdn, chromiumOptions } from './cdn.mjs';
+
+// Playwright as installed for this project, or globally (found through NODE_PATH).
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+const APP = `<!doctype html><html><head>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.css">
+</head><body>
+<p id="lib"></p><ul id="notes"></ul><p id="sync"></p>
+<script>
+  document.getElementById('lib').textContent = 'lib:' + (window.fakeLib || 'missing') + ':' + getComputedStyle(document.body).getPropertyValue('--fake').trim();
+  async function load() {
+    const rows = await db.query('select n.id, n.text, u.username from alex.notes n join app.users u on u.id = n.owned_by order by n.id');
+    document.getElementById('notes').innerHTML = rows.map((r) => '<li>' + r.text + ' (' + r.username + ')</li>').join('');
+  }
+  db.subscribe('alex.notes', load);
+  db.sync.on((s) => { document.getElementById('sync').textContent = s.state + ':' + s.pending; });
+  load();
+</script></body></html>`;
+
+let db, servers, cdn, browser, context, page, alex, sam, guiId;
+const errors = [];
+
+before(async () => {
+  db = await buildDatabase('potluck_e2e');
+  alex = await db.addMember('alex');
+  sam = await db.addMember('sam');
+  const asAlex = (fn, args) => db.call(fn, args, { user: alex });
+  await asAlex('create_table', { name: 'notes', columns: [{ name: 'text', type: 'text' }] });
+  await asAlex('create_table', { name: 'tasks', columns: [{ name: 'title', type: 'text', required: true }, { name: 'note', type: 'text' }] });
+  await asAlex('insert_row', { table_name: 'alex.notes', data: { text: 'first' } });
+  guiId = (await asAlex('create_gui', { name: 'Notes', code: APP, reads: ['alex.notes'], icon: 'notebook' })).id;
+  cdn = await startCdn();
+  cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.js', 'window.fakeLib = "loaded";');
+  cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.css', 'body { --fake: styled; background: url(img.png); }', 'text/css');
+  cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/img.png', 'not really a png', 'image/png');
+  servers = await startServers(db, { apiPort: 54321, webPort: 8080, version: 'test1' });
+  browser = await chromium.launch(chromiumOptions);
+  context = await browser.newContext();
+  page = await context.newPage();
+  page.on('pageerror', (err) => errors.push(err.message));
+});
+
+after(async () => {
+  await browser?.close();
+  await servers?.close();
+  await cdn?.close();
+  await db?.end();
+});
+
+const appFrame = () => page.frames().find((f) => f !== page.mainFrame());
+const notes = async () => (await appFrame().locator('#notes li').allTextContents());
+// The indicator's tone once no sync is running (background syncs can start at any moment).
+const syncState = async () => {
+  await page.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone !== 'syncing', null, { timeout: 30000 });
+  return page.locator('#syncstatus').getAttribute('data-tone');
+};
+const serverNotes = async () => (await db.pool.query('select text from alex.notes order by id')).rows.map((r) => r.text);
+async function openApp() {
+  await page.click(`a[href="#/gui/${guiId}"]`);
+  await page.waitForFunction(() => document.querySelector('iframe'));
+  await assert.doesNotReject(() => appFrame().waitForSelector('#notes li', { timeout: 15000 }));
+}
+// Sync through the panel's button, and wait until the sync it asked for has finished.
+async function syncNow() {
+  if (!(await page.locator('#syncpanel').isVisible())) await page.click('#syncstatus');
+  await page.click('#syncnow');
+  const asked = await page.locator('#syncpanel').getAttribute('data-asked');
+  await page.waitForFunction((n) => document.querySelector('#syncpanel').dataset.done === n, asked, { timeout: 30000 });
+  await page.keyboard.press('Escape');
+}
+
+test('first visit online: sets up the device copy and opens apps', async () => {
+  await page.goto(servers.webUrl);
+  await page.evaluate((s) => localStorage.setItem('sb-127-auth-token', JSON.stringify(s)), makeSession(alex, 30 * 24 * 3600));
+  await page.reload();
+  await page.waitForSelector('.app-card', { timeout: 30000 });
+  assert.equal(await page.locator('.app-card strong').first().textContent(), 'Notes');
+  await page.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone === 'ok', null, { timeout: 30000 });
+  await openApp();
+  assert.deepEqual(await notes(), ['first (alex)']);
+  assert.match(await appFrame().locator('#lib').textContent(), /^lib:loaded:styled$/, 'CDN script and stylesheet are inlined into the app');
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+});
+
+test('fully offline: opens instantly from the device and keeps working', async () => {
+  await context.setOffline(true);
+  const started = Date.now();
+  await page.goto(`${servers.webUrl}/#/`);
+  await page.waitForSelector('.app-card');
+  const tookMs = Date.now() - started;
+  assert.ok(tookMs < 3000, `dashboard took ${tookMs} ms`);
+  await openApp();
+  assert.deepEqual(await notes(), ['first (alex)']);
+  const row = await appFrame().evaluate(() => db.insert('alex.notes', { text: 'written offline' }));
+  assert.ok(row.id > 1e12, 'device-made id');
+  await appFrame().waitForFunction(() => document.querySelectorAll('#notes li').length === 2);
+  assert.deepEqual(await notes(), ['first (alex)', 'written offline (alex)']);
+  await page.waitForFunction(() => document.querySelector('#syncstatus .count')?.textContent === '1');
+  await appFrame().waitForFunction(() => /:1$/.test(document.querySelector('#sync').textContent));
+  assert.deepEqual(await serverNotes(), ['first'], 'nothing reached the server yet');
+  // Someone else adds a row meanwhile.
+  await db.call('insert_row', { table_name: 'alex.notes', data: { text: 'from sam' } }, { user: sam });
+});
+
+test('back online: sends the offline write and brings in the other one', async () => {
+  await context.setOffline(false);
+  await syncNow();
+  assert.equal(await syncState(), 'ok');
+  assert.deepEqual(await serverNotes(), ['first', 'written offline', 'from sam']); // ids follow creation time
+  await appFrame().waitForFunction(() => document.querySelectorAll('#notes li').length === 3);
+  assert.deepEqual((await notes()).sort(), ['first (alex)', 'from sam (sam)', 'written offline (alex)']);
+});
+
+test('a network that hangs: starts at once, works, and reports offline after the timeout', async () => {
+  const hang = () => {}; // never answers
+  await context.route(`${servers.apiUrl}/**`, hang);
+  const started = Date.now();
+  await page.goto(`${servers.webUrl}/#/`);
+  await page.waitForSelector('.app-card');
+  assert.ok(Date.now() - started < 3000, 'dashboard did not wait for the network');
+  await openApp();
+  await appFrame().evaluate(() => db.insert('alex.notes', { text: 'hotspot' }));
+  await appFrame().waitForFunction(() => [...document.querySelectorAll('#notes li')].some((li) => li.textContent.startsWith('hotspot')));
+  await page.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone === 'pending', null, { timeout: 30000 });
+  await context.unroute(`${servers.apiUrl}/**`, hang);
+  await syncNow();
+  assert.ok((await serverNotes()).includes('hotspot'));
+});
+
+test('a write whose reply is lost is sent again without making a duplicate', async () => {
+  let dropped = 0;
+  const lose = async (route) => {
+    await route.fetch(); // the server saves it...
+    dropped++;
+    await route.abort(); // ...but the reply never arrives
+  };
+  await context.route(`${servers.apiUrl}/rest/v1/rpc/insert_row`, lose);
+  try {
+    await appFrame().evaluate(() => db.insert('alex.notes', { text: 'lost reply' }));
+    await syncNow();
+    assert.ok(dropped >= 1);
+    assert.ok(Number(await page.locator('#syncstatus .count').textContent()) >= 1, 'still waiting to be confirmed');
+  } finally {
+    await context.unroute(`${servers.apiUrl}/rest/v1/rpc/insert_row`, lose);
+  }
+  await syncNow();
+  assert.equal(await syncState(), 'ok');
+  assert.equal((await serverNotes()).filter((t) => t === 'lost reply').length, 1);
+});
+
+test('a write the server refuses is undone and reported', async () => {
+  const row = await appFrame().evaluate(() => db.insert('alex.tasks', { note: 'no title' })); // title is required
+  assert.equal(row.note, 'no title');
+  await syncNow();
+  await page.waitForSelector('.toast');
+  assert.match(await page.locator('.toast').first().textContent(), /alex\.tasks couldn't be saved and was undone/);
+  assert.deepEqual(await appFrame().evaluate(() => db.query('select * from alex.tasks')), []);
+  assert.equal(await syncState(), 'ok');
+});
+
+test('other people\'s rows cannot be changed, even offline', async () => {
+  const [{ id }] = await appFrame().evaluate(() => db.query("select id from alex.notes where text = 'from sam'"));
+  await assert.rejects(appFrame().evaluate((rid) => db.update('alex.notes', rid, { text: 'mine now' }), id), /not yours/);
+});
+
+test('a table changed on the server is rebuilt on the device', async () => {
+  await db.call('add_column', { table_name: 'alex.notes', column_spec: { name: 'stars', type: 'integer' } }, { user: alex });
+  await db.pool.query(`update alex.notes set stars = 5 where text = 'first'`);
+  await syncNow();
+  assert.deepEqual(await appFrame().evaluate(() => db.query("select stars from alex.notes where text = 'first'")), [{ stars: 5 }]);
+});
+
+test('a new deploy takes over on the next visit, not mid-visit', async () => {
+  servers.setVersion('test2');
+  await page.goto(`${servers.webUrl}/#/`);
+  await page.reload(); // browsers check for a new version when the site is loaded
+  await page.waitForSelector('.app-card');
+  await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.waiting, null, { timeout: 15000 });
+  assert.match(await page.evaluate(() => [...document.scripts].map((s) => s.src).join(' ')), /v=test1/, 'still the installed version');
+  // Later starts (here: new tabs) switch to it before anything is in use. Chromium sometimes drops a
+  // downloaded version when its last tab closes and downloads it again, so allow a few starts.
+  for (let start = 0; start < 5; start++) {
+    await page.close();
+    page = await context.newPage();
+    await page.goto(`${servers.webUrl}/#/`);
+    const switched = await page.waitForFunction(() => [...document.scripts].some((s) => s.src.includes('v=test2')), null, { timeout: 4000 }).then(() => true, () => false);
+    if (switched) break;
+  }
+  await page.waitForSelector('.app-card');
+  assert.match(await page.evaluate(() => [...document.scripts].map((s) => s.src).join(' ')), /v=test2/);
+});
+
+test('a brand-new device works offline after its very first visit', async () => {
+  // Signed in on the very first page load (no reload), so the service worker takes over mid-visit.
+  const fresh = await browser.newContext();
+  await fresh.addInitScript((session) => {
+    if (!localStorage.getItem('test-seeded')) { localStorage.setItem('sb-127-auth-token', JSON.stringify(session)); localStorage.setItem('test-seeded', '1'); }
+  }, makeSession(sam, 30 * 24 * 3600));
+  const p = await fresh.newPage();
+  await p.goto(`${servers.webUrl}/#/`);
+  await p.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone === 'ok', null, { timeout: 30000 });
+  await p.waitForFunction(() => navigator.serviceWorker.controller);
+  await p.waitForTimeout(1000); // libraries fetched again through the worker
+  await fresh.setOffline(true);
+  await p.reload();
+  await p.click(`a[href="#/gui/${guiId}"]`);
+  const frame = await (await p.waitForSelector('iframe')).contentFrame();
+  await frame.waitForSelector('#notes li', { timeout: 15000 });
+  assert.ok((await frame.locator('#notes li').allTextContents()).includes('first (alex)'));
+  await fresh.close();
+});
+
+test('signing out deletes the device copy', async () => {
+  await page.goto(`${servers.webUrl}/#/settings`);
+  await page.click('#out');
+  await page.waitForSelector('text=View dashboard');
+  const left = await page.evaluate(async () => ({
+    dbs: (await indexedDB.databases()).map((d) => d.name).filter((n) => n.includes('potluck')),
+    caches: (await caches.keys()).filter((k) => k.startsWith('potluck-guis') || k.startsWith('potluck-files')),
+    keys: Object.keys(localStorage).filter((k) => k.startsWith('potluck:') || k.startsWith('sb-')),
+  }));
+  assert.deepEqual(left, { dbs: [], caches: [], keys: [] });
+  assert.deepEqual(errors, []);
+});

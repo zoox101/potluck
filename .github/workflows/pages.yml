@@ -19,8 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
-      # Bust browser caches: every deploy loads its own app.js, sdk.js, config.js and style.css.
-      - run: sed -i "s/?v=dev/?v=${GITHUB_SHA::7}/g" web/index.html web/app.js
+      # Bust browser caches: every deploy loads its own app.js, sdk.js, config.js and style.css, and a new
+      # sw.js (its VERSION changes) installs that version's files for offline use.
+      - run: sed -i "s/?v=dev/?v=${GITHUB_SHA::7}/g; s/VERSION = 'dev'/VERSION = '${GITHUB_SHA::7}'/" web/index.html web/app.js web/local.js web/sw.js
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web

@@ -10,11 +10,24 @@ if ('serviceWorker' in navigator) {
   const hadWorker = !!navigator.serviceWorker.controller;
   // First visit: libraries loaded from the CDN before the worker took over (by this page, or by the
   // database worker, which reports its own) are fetched again through it, to keep them for offline use.
+  // Scripts' own imports are followed, since not every module import is listed as a resource.
   const seen = new Set();
+  const fetched = new Set();
+  const fetchToKeep = async (url) => {
+    if (fetched.has(url) || !url.startsWith('https://cdn.jsdelivr.net/npm/')) return;
+    fetched.add(url);
+    try {
+      const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+      if (!res.ok || !/javascript/.test(res.headers.get('content-type') ?? '')) return;
+      for (const m of (await res.text()).matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+|\/npm\/[^"']+)["']/g)) {
+        fetchToKeep(new URL(m[1], url).href);
+      }
+    } catch {}
+  };
   const keep = (urls) => {
     if (hadWorker) return;
     for (const url of urls) if (url.startsWith('https://cdn.jsdelivr.net/npm/')) seen.add(url);
-    if (navigator.serviceWorker.controller) for (const url of seen) fetch(url, { mode: 'cors', credentials: 'omit' }).catch(() => {});
+    if (navigator.serviceWorker.controller) for (const url of seen) fetchToKeep(url);
   };
   new BroadcastChannel('potluck-cdn-files').onmessage = (e) => keep(e.data);
   navigator.serviceWorker.addEventListener('controllerchange', () => {

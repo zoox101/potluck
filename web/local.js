@@ -65,7 +65,12 @@ export class Store {
   async #open() {
     const { PGliteWorker } = await import(`${PGLITE}worker/index.js`);
     const worker = new Worker(new URL(`./pglite-worker.js?v=${VERSION}`, import.meta.url), { type: 'module' });
-    this.pg = await PGliteWorker.create(worker, { dataDir: `idb://potluck-${this.uid}`, id: `potluck-${this.uid}` });
+    // If the worker's files can't load (offline before they were kept, say), PGliteWorker would wait forever.
+    const broken = new Promise((ok, fail) => worker.addEventListener('error', (e) => {
+      fail(new Error(`The device database didn't start: ${e.message || 'its files could not be loaded'}`));
+    }, { once: true }));
+    broken.catch(() => {});
+    this.pg = await Promise.race([PGliteWorker.create(worker, { dataDir: `idb://potluck-${this.uid}`, id: `potluck-${this.uid}` }), broken]);
     await this.pg.exec(`
       create schema if not exists _potluck;
       create table if not exists _potluck.meta (key text primary key, value jsonb);
@@ -378,7 +383,13 @@ export class Store {
     let cursor = Number(await this.#meta('cursor')) || 0;
     for (;;) {
       const res = await this.rpc('sync_pull', { since: cursor, max_changes: 1000 }, { timeout: 30000 });
-      await this.#apply(res.changes, { skipPending: true, users: res.users, cursor: res.seq });
+      // Nothing new (the usual case): skip the write, which apps' queries would otherwise wait behind.
+      const users = JSON.stringify(res.users ?? null);
+      const usersKey = `potluck:users:${this.uid}`;
+      if (res.changes.length || res.seq !== cursor || users !== localStorage.getItem(usersKey)) {
+        await this.#apply(res.changes, { skipPending: true, users: res.users, cursor: res.seq });
+        localStorage.setItem(usersKey, users);
+      }
       cursor = res.seq;
       if (!res.more) return;
     }

@@ -210,7 +210,12 @@ test('a brand-new device works offline after its very first visit', async () => 
   await p.goto(`${servers.webUrl}/#/`);
   await p.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone === 'ok', null, { timeout: 30000 });
   await p.waitForFunction(() => navigator.serviceWorker.controller);
-  await p.waitForTimeout(1000); // libraries fetched again through the worker
+  // The libraries loaded before the worker took over are fetched again through it, to keep them.
+  const libraries = cdn.urls().filter((u) => u.startsWith('https://cdn.jsdelivr.net/npm/@'));
+  await p.waitForFunction(async (wanted) => {
+    const kept = new Set((await (await caches.open('potluck-cdn')).keys()).map((r) => r.url));
+    return wanted.every((u) => kept.has(u));
+  }, libraries, { timeout: 15000, polling: 200 });
   await fresh.setOffline(true);
   await p.reload();
   await p.click(`a[href="#/gui/${guiId}"]`);

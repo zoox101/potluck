@@ -1,6 +1,31 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=dev';
 import { SDK, ALLOWED } from './sdk.js?v=dev';
+import { Store, isOffline, offlineError, fetchWithTimeout } from './local.js?v=dev';
+
+// The service worker keeps the shell's files so the site opens with no connection (see sw.js). A new
+// version downloads in the background while the site is in use and takes over at the next start: if one
+// is waiting now, at startup, switch to it and reload once, before anything is in use.
+if ('serviceWorker' in navigator) {
+  const hadWorker = !!navigator.serviceWorker.controller;
+  // First visit: libraries loaded from the CDN before the worker took over (by this page, or by the
+  // database worker, which reports its own) are fetched again through it, to keep them for offline use.
+  const seen = new Set();
+  const keep = (urls) => {
+    if (hadWorker) return;
+    for (const url of urls) if (url.startsWith('https://cdn.jsdelivr.net/npm/')) seen.add(url);
+    if (navigator.serviceWorker.controller) for (const url of seen) fetch(url, { mode: 'cors', credentials: 'omit' }).catch(() => {});
+  };
+  new BroadcastChannel('potluck-cdn-files').onmessage = (e) => keep(e.data);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadWorker) return location.reload();
+    keep(performance.getEntriesByType('resource').map((e) => e.name));
+  });
+  navigator.serviceWorker.getRegistration().then((reg) => {
+    if (hadWorker && reg?.waiting) reg.waiting.postMessage('activate');
+    else navigator.serviceWorker.register('sw.js').catch((err) => console.warn('[potluck] no offline shell', err));
+  });
+}
 
 // Sign-in links come back as ?login=<email>, plus #error_code=... when the link had expired or was
 // already used. Note both before Supabase reads the URL, then tidy the address bar.
@@ -12,19 +37,39 @@ const arrival = (() => {
 })();
 const loginRedirect = (email) => `${location.origin}${location.pathname}?login=${encodeURIComponent(email)}`;
 
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Every request gives up after a while, so a network that looks connected but isn't (a hotspot with
+// no internet) fails fast instead of hanging. Nothing on screen waits for the network anyway.
+const TIMEOUT = 10000;
+const timedFetch = (input, init = {}) => fetch(input, { ...init, signal: init.signal ?? AbortSignal.timeout(TIMEOUT) });
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { global: { fetch: timedFetch } });
+const withTimeout = (promise, ms = TIMEOUT) => Promise.race([promise, new Promise((_, fail) => setTimeout(() => fail(offlineError('Timed out')), ms))]);
 const main = document.getElementById('main');
 const topBar = document.getElementById('top');
 const drawer = document.getElementById('drawer');
 let cleanup = () => {};
 let info = null; // latest describe() result while signed in; feeds the drawer
+let store = null; // the signed-in member's device copy (local.js)
+let renders = 0; // bumped by every render, so a slow one can tell it was superseded
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-async function rpc(fn, args = {}) {
-  const { data, error } = await sb.rpc(fn, args);
-  if (error) throw new Error(error.message);
-  return data;
+// Call an API function as the signed-in member. Network trouble (no connection, a timeout, the server
+// unreachable or erroring, an expired session) throws an error marked `offline`; anything else is the
+// server's answer.
+async function rpc(fn, args = {}, { timeout = TIMEOUT } = {}) {
+  const session = (await withTimeout(sb.auth.getSession()).catch(() => null))?.data?.session;
+  if (!session) throw offlineError('Not signed in right now');
+  const res = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: 'POST',
+    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+  }, timeout);
+  let data;
+  try { const text = await res.text(); data = text ? JSON.parse(text) : null; } catch { throw offlineError('Unexpected reply from the server'); }
+  if (res.ok) return data;
+  const message = data?.message ?? res.statusText;
+  if (res.status >= 500 || res.status === 408 || res.status === 429 || (res.status === 401 && /jwt/i.test(message))) throw offlineError(message);
+  throw new Error(message);
 }
 
 // Run an async action, showing any error in the page instead of failing silently.
@@ -72,11 +117,20 @@ function hydrateTiles(root) {
 async function render() {
   cleanup(); cleanup = () => {};
   closeDrawer();
+  closeSyncPanel();
   main.className = '';
+  const turn = ++renders;
   const [, route, id] = location.hash.split('/');
   if (route === 'edit') { info = null; renderSignedOutTop(); return renderEditGuide(); }
-  const { data: { session } } = await sb.auth.getSession();
-  if (!session) {
+  // Signed in as far as this device knows: the session supabase-js keeps, read straight from storage so
+  // starting never waits on the network (an expired token is renewed in the background once online).
+  let user = storedSession()?.user;
+  if (!user) {
+    // A sign-in link leaves its tokens in the address for supabase-js to pick up.
+    user = (await withTimeout(sb.auth.getSession()).catch(() => null))?.data?.session?.user;
+    if (turn !== renders) return;
+  }
+  if (!user) {
     info = null;
     renderSignedOutTop();
     if (arrival.expired) {
@@ -85,30 +139,60 @@ async function render() {
     }
     return route === 'view' ? renderLogin() : renderStart();
   }
-  let described = await rpc('describe');
-  if (!described.me) {
-    // First sign-in: take the username the admin set when approving this email.
-    try {
-      await rpc('claim_username');
-      described = await rpc('describe');
-    } catch (err) {
-      info = null;
-      topBar.className = '';
-      topBar.innerHTML = `<a href="#/" class="brand"><img src="icons/icon-192.png" class="brand-mark" alt="">Potluck</a><span><span class="muted">${esc(session.user.email)}</span> <button id="out">Sign out</button></span>`;
-      topBar.querySelector('#out').onclick = act(signOut);
-      return renderJoinProblem(err);
-    }
-  }
-  info = { ...described, email: session.user.email };
-  if (route === 'gui' && id) return renderGui(id);
+  if (store?.uid !== user.id) openStore(user);
+  if (!store.info?.me) return renderSetup(user, turn);
+  info = { ...store.info, email: user.email };
+  if (route === 'gui' && id) return renderGui(id, turn);
   if (route === 'settings') return renderSettings();
   renderDashboard();
 }
 
+function storedSession() {
+  try { return JSON.parse(localStorage.getItem(sb.auth.storageKey)); } catch { return null; }
+}
+
+// First visit on this device: join (take the username the admin set) and download everything.
+async function renderSetup(user, turn) {
+  info = null;
+  topBar.className = '';
+  topBar.innerHTML = `<a href="#/" class="brand"><img src="icons/icon-192.png" class="brand-mark" alt="">Potluck</a><span><span class="muted">${esc(user.email)}</span> <button id="out">Sign out</button></span>`;
+  topBar.querySelector('#out').onclick = act(signOut);
+  main.innerHTML = `<div class="login"><h2>Getting Potluck ready on this device…</h2><p class="muted">Downloading the apps and their data so they also work offline.</p></div>`;
+  const s = store;
+  try {
+    const described = await rpc('describe');
+    if (!described.me) {
+      try { await rpc('claim_username'); } catch (err) { if (isOffline(err)) throw err; return renderJoinProblem(err); }
+    }
+    const status = await s.sync();
+    if (s !== store) return;
+    if (!s.info?.me || (status.state !== 'synced' && !s.failed)) throw Object.assign(new Error(status.message), { offline: status.state === 'offline' });
+    if (turn === renders) render();
+  } catch (err) {
+    if (s !== store || turn !== renders) return;
+    main.innerHTML = `
+      <div class="login">
+        <h2>Couldn't finish setting up</h2>
+        <p class="error"></p>
+        <div class="row"><button id="retry">Try again</button></div>
+      </div>`;
+    main.querySelector('.error').textContent = isOffline(err)
+      ? 'Potluck needs a working internet connection the first time it opens on a device. Connect and try again.'
+      : err.message;
+    main.querySelector('#retry').onclick = act(render);
+  }
+}
+
+// Sign out deletes everything this account keeps on the device. With no connection the server isn't
+// told, but the session is forgotten here all the same.
 async function signOut() {
-  await sb.auth.signOut();
+  const s = store;
+  store = null;
+  await s?.wipe();
+  const { error } = await withTimeout(sb.auth.signOut()).catch((err) => ({ error: err }));
+  if (error) localStorage.removeItem(sb.auth.storageKey);
   location.hash = '#/';
-  render();
+  location.reload();
 }
 
 function renderSignedOutTop() {
@@ -122,8 +206,11 @@ function renderTop(title, g = null) {
   topBar.innerHTML = `
     <button class="icon-button" id="menu" aria-label="Open menu" aria-controls="drawer">${icon('menu')}</button>
     <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span></a>
+    <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><span class="dot"></span><span class="count"></span></button>
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
   topBar.querySelector('#menu').onclick = openDrawer;
+  topBar.querySelector('#syncstatus').onclick = toggleSyncPanel;
+  drawSyncStatus();
   topBar.querySelector('#copylink').onclick = act(copyLink);
   hydrateTiles(topBar);
 }
@@ -207,7 +294,7 @@ function closeDrawer() {
 }
 
 addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeDrawer();
+  if (e.key === 'Escape') { closeDrawer(); closeSyncPanel(); }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && info) {
     e.preventDefault();
     drawer.hidden ? openDrawer() : closeDrawer();
@@ -363,7 +450,7 @@ function renderSettings() {
   main.querySelector('#newkey').onclick = act(async () => {
     const name = prompt('What is this key for? (e.g. "Claude Code on laptop")');
     if (!name) return;
-    const key = await rpc('create_api_key', { name });
+    const key = await rpc('create_api_key', { name }).catch((err) => { throw isOffline(err) ? new Error('Creating a key needs an internet connection.') : err; });
     await renderKeys();
     main.querySelector('#newkeybox').innerHTML = `
       <div class="card">
@@ -382,7 +469,12 @@ function renderSettings() {
 
 async function renderKeys() {
   const box = main.querySelector('#keys');
-  const keys = await rpc('list_api_keys');
+  let keys;
+  try { keys = await rpc('list_api_keys'); } catch (err) {
+    if (!isOffline(err)) throw err;
+    box.innerHTML = '<p class="muted">Agent keys can be listed and changed when you\'re online.</p>';
+    return;
+  }
   box.innerHTML = keys.map((k) => `
     <div class="card">
       <strong>${esc(k.name)}</strong>
@@ -396,19 +488,32 @@ async function renderKeys() {
   })));
 }
 
-async function renderGui(id) {
+// Apps open from the copy kept on this device; one not kept yet is downloaded first.
+async function renderGui(id, turn) {
   const listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
-  const gui = await rpc('get_gui', { id });
-  if (!gui) throw new Error('App not found');
-  renderTop(gui.name, gui);
-  document.title = `${gui.name} · Potluck`;
+  let gui = await store.gui(id);
+  if (!gui) {
+    try { gui = await store.fetchGui(id); } catch (err) {
+      if (turn !== renders) return;
+      if (!isOffline(err)) throw err;
+      main.innerHTML = `<div class="login"><h2>Not on this device yet</h2>
+        <p class="muted">This app hasn't been downloaded to this device. Open it once with an internet connection and it will work offline after that.</p>
+        <div class="row"><button id="retry">Try again</button></div></div>`;
+      main.querySelector('#retry').onclick = act(render);
+      return;
+    }
+  }
+  if (turn !== renders) return;
+  const meta = listed ?? gui;
+  renderTop(meta.name, meta);
+  document.title = `${meta.name} · Potluck`;
   main.className = 'full';
-  main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${esc(gui.name)}"></iframe>`;
+  main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${esc(meta.name)}"></iframe>`;
   const frame = main.querySelector('iframe');
   const unbridge = bridge(frame);
   cleanup = () => { unbridge(); document.title = 'Potluck'; };
-  frame.srcdoc = withSdk(gui.code);
+  frame.srcdoc = withSdk(gui.doc);
 }
 
 // Put the SDK first in <head> so GUI scripts can use `db` right away.
@@ -416,68 +521,264 @@ function withSdk(code) {
   return /<head[^>]*>/i.test(code) ? code.replace(/<head[^>]*>/i, (m) => m + SDK) : SDK + code;
 }
 
-// Relay a GUI's db calls and subscriptions through the signed-in session.
+// Relay a GUI's db calls to the device copy, and its subscriptions to the device copy's change events.
 function bridge(frame) {
-  const channels = [];
+  const s = store;
+  const unsubs = [];
   const send = (msg) => frame.contentWindow?.postMessage(msg, '*');
   const onMessage = async (e) => {
     if (e.source !== frame.contentWindow) return;
     const m = e.data || {};
     if (m.type === 'call') {
       try {
-        if (FILE_METHODS[m.method]) { send({ type: 'reply', id: m.id, data: await FILE_METHODS[m.method](m.args || {}) }); return; }
-        if (!ALLOWED.has(m.method)) throw new Error(`Unknown method ${m.method}`);
-        send({ type: 'reply', id: m.id, data: await rpc(m.method, m.args) });
+        send({ type: 'reply', id: m.id, data: await handle(s, m.method, m.args || {}) });
       } catch (err) {
         send({ type: 'reply', id: m.id, error: err.message });
       }
     }
     if (m.type === 'subscribe') {
-      const [schema, table] = String(m.table).split('.');
-      channels.push(sb.channel(`gui-${crypto.randomUUID()}`)
-        .on('postgres_changes', { event: '*', schema, table }, (p) =>
-          send({ type: 'change', sub: m.sub, payload: { event: p.eventType, new: p.new, old: p.old } }))
-        .subscribe());
+      if (s.failed) { // no device copy: live updates straight from the server
+        const [schema, table] = String(m.table).split('.');
+        const channel = sb.channel(`gui-${crypto.randomUUID()}`)
+          .on('postgres_changes', { event: '*', schema, table }, (p) => send({ type: 'change', sub: m.sub, payload: { event: p.eventType, new: p.new, old: p.old } }))
+          .subscribe();
+        unsubs.push(() => sb.removeChannel(channel));
+      } else {
+        unsubs.push(s.subscribe(String(m.table), (payload) => send({ type: 'change', sub: m.sub, payload })));
+        nudgeOnChange(s, String(m.table));
+      }
     }
   };
   addEventListener('message', onMessage);
-  return () => { removeEventListener('message', onMessage); channels.forEach((c) => sb.removeChannel(c)); };
+  unsubs.push(s.onStatus((status) => send({ type: 'sync', status })));
+  frame.addEventListener('load', () => send({ type: 'sync', status: s.status }));
+  return () => { removeEventListener('message', onMessage); unsubs.forEach((u) => u()); };
 }
 
+// Reads and row writes go to the device copy; schema changes need the server.
+async function handle(s, method, args) {
+  if (FILE_METHODS[method]) return FILE_METHODS[method](args);
+  if (!ALLOWED.has(method)) throw new Error(`Unknown method ${method}`);
+  if (s.failed) return method === 'sync_now' ? s.status : rpc(method, args); // no device database (e.g. storage blocked): straight to the server
+  switch (method) {
+    case 'query': return localQuery(s, args.sql);
+    case 'insert_row': return s.insert(args.table_name, args.data);
+    case 'insert_rows': return s.insertRows(args.table_name, args.rows);
+    case 'update_row': return s.update(args.table_name, args.id, args.data);
+    case 'delete_row': return s.remove(args.table_name, args.id);
+    case 'describe': return s.describe();
+    case 'sync_now': return s.sync();
+    default:
+      try {
+        const out = await rpc(method, args);
+        await s.sync(); // so the new table or column is on the device before the app uses it
+        return out;
+      } catch (err) {
+        throw isOffline(err) ? new Error(`${method} needs an internet connection. Try again when you're online.`) : err;
+      }
+  }
+}
+
+// SQL runs on the device. A query that needs something the device doesn't have (a table outside the
+// member tables, say app.guis) goes to the server when there's a connection.
+async function localQuery(s, sql) {
+  try {
+    return await s.query(sql);
+  } catch (err) {
+    if (!['42P01', '42883', '3F000'].includes(err.code)) throw err;
+    try { return await rpc('query', { sql }); } catch (e2) { throw isOffline(e2) ? err : e2; }
+  }
+}
+
+// Live updates from the server only tell the device to sync; changes reach apps from the device copy.
+const nudges = new Map(); // table -> realtime channel
+function nudgeOnChange(s, table) {
+  if (nudges.has(table)) return;
+  const [schema, name] = table.split('.');
+  nudges.set(table, sb.channel(`sync-${table}`)
+    .on('postgres_changes', { event: '*', schema, table: name }, () => { if (store === s) s.syncSoon(200); })
+    .subscribe());
+}
+
+// ---------- the device copy and its sync ----------
+
+function openStore(user) {
+  store = new Store({ uid: user.id, rpc });
+  const s = store;
+  s.ready.catch((err) => { s.failed = err; console.warn('[potluck] no device database; working online only', err); });
+  s.onStatus(drawSyncStatus);
+  s.onProblem((message) => toast(message));
+  s.onInfo((fresh) => {
+    if (s !== store || !fresh?.me) return;
+    info = { ...fresh, email: user.email };
+    const [, route] = location.hash.split('/');
+    if ((!route || route === 'view') && drawer.hidden) renderDashboard();
+  });
+  s.syncSoon(0);
+}
+
+// Sync whenever there might be a connection: every 30 seconds while the page is visible, on coming back
+// to the page, and when the browser reports a connection.
+setInterval(() => { if (document.visibilityState === 'visible') store?.sync().catch(() => {}); }, 30000);
+addEventListener('online', () => store?.syncSoon(0));
+addEventListener('focus', () => store?.syncSoon(0));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') store?.syncSoon(0); });
+
+const SYNC_LABELS = {
+  idle: 'Not synced yet', syncing: 'Syncing…', synced: 'Up to date', offline: 'Offline', error: 'Sync problem',
+};
+function syncSummary(st) {
+  if (st.state === 'syncing') return 'Syncing…';
+  if (st.pending) return `${st.pending} change${st.pending === 1 ? '' : 's'} waiting to sync`;
+  return SYNC_LABELS[st.state] ?? st.state;
+}
+function drawSyncStatus() {
+  const button = topBar.querySelector('#syncstatus');
+  if (!button || !store) return;
+  const st = store.status;
+  const tone = st.state === 'syncing' ? 'syncing' : st.state === 'error' ? 'error' : st.pending ? 'pending' : st.state === 'synced' ? 'ok' : 'off';
+  button.dataset.tone = tone;
+  button.querySelector('.count').textContent = st.pending ? String(st.pending) : '';
+  button.title = syncSummary(st);
+  button.setAttribute('aria-label', `Sync status: ${syncSummary(st)}`);
+  if (!document.getElementById('syncpanel')?.hidden) drawSyncPanel();
+}
+
+const ago = (t) => {
+  if (!t) return 'never';
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 45) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(t).toLocaleString();
+};
+function drawSyncPanel() {
+  const panel = document.getElementById('syncpanel');
+  if (!panel || !store) return;
+  const st = store.status;
+  const what = {
+    syncing: 'Sending your changes and fetching everyone else\'s.',
+    synced: 'Everything on this device matches the server.',
+    offline: 'No working connection. Everything still works here; changes sync when the connection is back.',
+    error: st.message || 'Syncing failed.',
+    idle: 'Syncs as soon as there is a connection.',
+  }[st.state] ?? '';
+  panel.innerHTML = `
+    <strong>${esc(syncSummary(st))}</strong>
+    <span class="muted">${esc(what)}</span>
+    <span class="muted">Last synced ${esc(ago(st.lastSync))}${st.pending ? ` · ${st.pending} change${st.pending === 1 ? '' : 's'} waiting` : ''}</span>
+    ${st.problems.length ? `<div class="problems">${st.problems.map((p) => `<p class="error">${esc(p.message)} <span class="muted">${esc(ago(p.at))}</span></p>`).join('')}</div>` : ''}
+    <div class="row"><button id="syncnow" ${st.state === 'syncing' ? 'disabled' : ''}>Sync now</button></div>`;
+  panel.querySelector('#syncnow').onclick = async () => {
+    const n = String(Number(panel.dataset.asked ?? 0) + 1);
+    panel.dataset.asked = n;
+    await store?.sync();
+    panel.dataset.done = n; // the sync this click asked for has finished (tests wait on it)
+  };
+}
+function toggleSyncPanel(e) {
+  e.stopPropagation();
+  let panel = document.getElementById('syncpanel');
+  if (!panel) {
+    panel = Object.assign(document.createElement('div'), { id: 'syncpanel', className: 'sync-panel card', hidden: true });
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Sync status');
+    document.body.append(panel);
+  }
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) drawSyncPanel();
+}
+function closeSyncPanel() { const p = document.getElementById('syncpanel'); if (p) p.hidden = true; }
+addEventListener('click', (e) => { if (!e.target.closest('#syncpanel, #syncstatus')) closeSyncPanel(); });
+
+function toast(message) {
+  const box = Object.assign(document.createElement('div'), { className: 'toast', role: 'status', textContent: message });
+  document.body.append(box);
+  setTimeout(() => box.remove(), 8000);
+  box.onclick = () => box.remove();
+}
+
+// ---------- files ----------
+
 // Private file storage for apps, in the `files` bucket. Paths start with the owner's username; apps upload
-// into the viewer's own folder (given a path relative to it) and read anyone's files through signed links.
+// into the viewer's own folder (given a path relative to it) and read anyone's files. Files an app has
+// shown are kept on the device (in the Cache API), so they show offline too; a file is handed to the app
+// as a Blob. Uploading, listing fresh and removing need a connection.
 const FILE_LINK_SECONDS = 24 * 3600;
 const files = () => sb.storage.from('files');
+const fileCache = () => caches.open(`potluck-files-${store.uid}`);
+const fileKey = (path) => new URL(`potluck-cache/${store.uid}/file/${path.split('/').map(encodeURIComponent).join('/')}`, location.href).href;
 const cleanPath = (p) => {
   const path = String(p ?? '').replace(/^\/+/, '');
   if (!path || path.split('/').some((part) => !part || part === '.' || part === '..')) throw new Error(`Invalid file path "${p}"`);
   return path;
 };
+// Storage calls report a lost connection as an error, not a thrown one.
+const storageError = (error, what) => (/fetch|network|abort|timeout/i.test(`${error.name} ${error.message}`)
+  ? new Error(`${what} needs an internet connection. Try again when you're online.`) : new Error(error.message));
+async function parallel(items, n, fn) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
+}
 const FILE_METHODS = {
   async file_upload({ path, file, contentType }) {
     const full = `${info.me}/${cleanPath(path)}`;
-    const { error } = await files().upload(full, file, { upsert: true, contentType: contentType || file?.type || 'application/octet-stream' });
-    if (error) throw new Error(error.message);
+    const type = contentType || file?.type || 'application/octet-stream';
+    const { error } = await files().upload(full, file, { upsert: true, contentType: type });
+    if (error) throw storageError(error, 'Uploading');
+    await (await fileCache()).put(fileKey(full), new Response(file, { headers: { 'Content-Type': type } })).catch(() => {});
     return full;
   },
+  // {path: Blob}, or the signed link if a copy couldn't be kept, or {error} if it can't be had.
   async file_urls({ paths }) {
     const list = [...new Set((paths || []).map(cleanPath))].slice(0, 500);
-    if (!list.length) return {};
-    const { data, error } = await files().createSignedUrls(list, FILE_LINK_SECONDS);
-    if (error) throw new Error(error.message);
-    return Object.fromEntries(data.filter((d) => d.signedUrl).map((d) => [d.path, d.signedUrl]));
+    const out = {};
+    const cache = await fileCache();
+    const missing = [];
+    for (const p of list) {
+      const hit = await cache.match(fileKey(p));
+      if (hit) out[p] = await hit.blob(); else missing.push(p);
+    }
+    if (!missing.length) return out;
+    const { data, error } = await files().createSignedUrls(missing, FILE_LINK_SECONDS);
+    if (error) {
+      const offline = /fetch|network|abort|timeout/i.test(`${error.name} ${error.message}`);
+      for (const p of missing) out[p] = { error: offline ? `${p} isn't on this device yet, and there's no connection` : error.message };
+      return out;
+    }
+    await parallel(data, 6, async (d) => {
+      if (!d.signedUrl) { out[d.path] = { error: `File not found: ${d.path}` }; return; }
+      try {
+        const res = await fetchWithTimeout(d.signedUrl, {}, 60000);
+        if (!res.ok) throw new Error(res.statusText);
+        const blob = await res.blob();
+        await cache.put(fileKey(d.path), new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream' } }));
+        out[d.path] = blob;
+      } catch {
+        out[d.path] = d.signedUrl;
+      }
+    });
+    return out;
   },
   async file_list({ folder }) {
     const dir = folder ? cleanPath(folder) : info.me;
+    const key = `potluck:files:${store.uid}:${dir}`;
     const { data, error } = await files().list(dir, { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
-    if (error) throw new Error(error.message);
-    return data.filter((f) => f.id).map((f) => ({ path: `${dir}/${f.name}`, size: f.metadata?.size ?? null, type: f.metadata?.mimetype ?? null, updated_at: f.updated_at }));
+    if (error) {
+      const kept = localStorage.getItem(key);
+      if (kept) return JSON.parse(kept);
+      throw storageError(error, 'Listing files');
+    }
+    const list = data.filter((f) => f.id).map((f) => ({ path: `${dir}/${f.name}`, size: f.metadata?.size ?? null, type: f.metadata?.mimetype ?? null, updated_at: f.updated_at }));
+    try { localStorage.setItem(key, JSON.stringify(list)); } catch {}
+    return list;
   },
   async file_remove({ path }) {
     const full = cleanPath(path);
     if (!full.startsWith(`${info.me}/`)) throw new Error('You can only remove your own files');
     const { error } = await files().remove([full]);
-    if (error) throw new Error(error.message);
+    if (error) throw storageError(error, 'Removing files');
+    await (await fileCache()).delete(fileKey(full));
     return full;
   },
 };
@@ -490,5 +791,7 @@ const SAVE_KEY = {
 };
 
 addEventListener('hashchange', act(render));
-sb.auth.onAuthStateChange((event) => { if (event === 'SIGNED_OUT') setTimeout(act(render)); });
+// Signed out elsewhere (another tab, or the session was revoked): show the sign-in page. The device copy
+// stays until someone signs out here, so a lost session never costs unsynced changes.
+sb.auth.onAuthStateChange((event) => { if (event === 'SIGNED_OUT') { store = null; setTimeout(act(render)); } });
 act(render)();

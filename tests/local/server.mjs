@@ -1,0 +1,177 @@
+// A local stand-in for the Supabase project, for tests that must not touch the live site:
+//  * builds a fresh Postgres database from tests/local/supabase-stub.sql and supabase/migrations
+//    (needs a local Postgres server; PGHOST/PGPORT/PGUSER as for psql, default 127.0.0.1:54329 postgres),
+//  * answers /rest/v1/rpc/<fn> the way PostgREST does (role and request.jwt.claims per call, so the
+//    functions' own checks and row rules apply), a few /auth/v1 calls, and nothing else,
+//  * optionally serves web/ with config.js pointing at itself.
+// Sessions are unsigned fake JWTs: makeToken(user) returns one, and the server trusts it.
+import http from 'node:http';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import pg from 'pg';
+
+const root = new URL('../..', import.meta.url).pathname;
+const conn = (database) => ({
+  host: process.env.PGHOST || '127.0.0.1', port: +(process.env.PGPORT || 54329),
+  user: process.env.PGUSER || 'postgres', database,
+});
+
+// Build database `name` with every migration applied; `before(db)` runs before migrations named >= `until`.
+export async function buildDatabase(name, { until = null, before = null } = {}) {
+  const admin = new pg.Client(conn('postgres'));
+  await admin.connect();
+  await admin.query(`drop database if exists ${name} with (force)`);
+  await admin.query(`create database ${name}`);
+  await admin.end();
+  const pool = new pg.Pool(conn(name));
+  await pool.query(readFileSync(join(root, 'tests/local/supabase-stub.sql'), 'utf8'));
+  const files = readdirSync(join(root, 'supabase/migrations')).filter((f) => f.endsWith('.sql')).sort();
+  let ranBefore = false;
+  for (const f of files) {
+    if (until && !ranBefore && f >= until) { ranBefore = true; await before?.(api(pool)); }
+    await pool.query(readFileSync(join(root, 'supabase/migrations', f), 'utf8'));
+  }
+  if (!ranBefore) await before?.(api(pool));
+  return api(pool);
+}
+
+// Calls as a user ({id, email}) or an agent key, through the same path the HTTP server uses.
+function api(pool) {
+  const argTypes = new Map();
+  async function typesOf(fn) {
+    if (!argTypes.has(fn)) {
+      const { rows } = await pool.query(
+        `select p.proargnames as names, array(select format_type(t, null) from unnest(p.proargtypes) t) as types
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = $1`, [fn]);
+      if (!rows.length) throw Object.assign(new Error(`Could not find the function public.${fn}`), { status: 404 });
+      argTypes.set(fn, Object.fromEntries((rows[0].names || []).map((n, i) => [n, rows[0].types[i]])));
+    }
+    return argTypes.get(fn);
+  }
+  async function call(fn, args = {}, { user = null, key = null } = {}) {
+    if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error('bad function name');
+    const types = await typesOf(fn);
+    const names = Object.keys(args);
+    for (const n of names) if (!(n in types)) throw Object.assign(new Error(`Could not find the function public.${fn}(${names.join(', ')})`), { status: 404 });
+    const values = names.map((n) => {
+      const v = args[n];
+      if (v === null || v === undefined) return null;
+      if (types[n].endsWith('[]')) return v; // node-postgres sends JS arrays as Postgres arrays
+      return typeof v === 'object' ? JSON.stringify(v) : v;
+    });
+    const sql = `select to_jsonb(public.${fn}(${names.map((n, i) => `${n} => $${i + 1}::${types[n]}`).join(', ')})) as r`;
+    const client = await pool.connect();
+    try {
+      await client.query('begin');
+      await client.query(`select set_config('role', $1, true), set_config('request.jwt.claims', $2, true), set_config('request.headers', $3, true)`,
+        [user ? 'authenticated' : 'anon', JSON.stringify(user ? { sub: user.id, email: user.email, role: 'authenticated' } : { role: 'anon' }),
+         JSON.stringify(key ? { 'x-potluck-key': key } : {})]);
+      const { rows } = await client.query(sql, values);
+      await client.query('commit');
+      return rows[0].r;
+    } catch (err) {
+      await client.query('rollback').catch(() => {});
+      throw err;
+    } finally { client.release(); }
+  }
+  // Admin setup straight in SQL: an approved member with a schema.
+  async function addMember(username) {
+    const email = `${username}@example.com`;
+    const { rows: [{ id }] } = await pool.query(`insert into auth.users (email) values ($1) returning id`, [email]);
+    await pool.query(`select public.allow_email($1, $2)`, [email, username]);
+    const user = { id, email, username };
+    await call('claim_username', {}, { user });
+    return user;
+  }
+  return { pool, call, addMember, end: () => pool.end() };
+}
+
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+export const makeToken = (user, expiresIn = 3600) =>
+  `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: user.id, email: user.email, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + expiresIn })}.fake`;
+// What supabase-js keeps in localStorage for a signed-in user.
+export const makeSession = (user, expiresIn = 3600) => ({
+  access_token: makeToken(user, expiresIn), token_type: 'bearer', expires_in: expiresIn,
+  expires_at: Math.floor(Date.now() / 1000) + expiresIn, refresh_token: `refresh-${user.id}`,
+  user: { id: user.id, aud: 'authenticated', role: 'authenticated', email: user.email, app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() },
+});
+const userFromToken = (auth) => {
+  const token = (auth || '').replace(/^Bearer /i, '');
+  try { const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url')); return p.sub ? { id: p.sub, email: p.email } : null; } catch { return null; }
+};
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.txt': 'text/plain', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml' };
+
+// Start the API on apiPort and (optionally) the shell on webPort. Returns {close, apiUrl, webUrl, stats}.
+// version: serve the shell as a deploy would (?v=dev and VERSION = 'dev' replaced), so the service worker
+// runs as it does on the live site; change it later with setVersion().
+export async function startServers(db, { apiPort = 54321, webPort = null, version = 'dev' } = {}) {
+  const stats = { rpc: [] };
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS', 'Access-Control-Expose-Headers': '*' };
+  const json = (res, status, body) => { res.writeHead(status, { ...cors, 'Content-Type': 'application/json' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
+  const apiServer = http.createServer(async (req, res) => {
+    if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const url = new URL(req.url, 'http://x');
+    const m = url.pathname.match(/^\/rest\/v1\/rpc\/([a-z_0-9]+)$/);
+    if (m && req.method === 'POST') {
+      stats.rpc.push(m[1]);
+      try {
+        const data = await db.call(m[1], body ? JSON.parse(body) : {}, { user: userFromToken(req.headers.authorization), key: req.headers['x-potluck-key'] });
+        return json(res, 200, data);
+      } catch (err) {
+        return json(res, err.status || 400, { message: err.message, code: err.code || '' });
+      }
+    }
+    if (url.pathname === '/auth/v1/logout') return json(res, 204);
+    if (url.pathname === '/auth/v1/token') {
+      const { refresh_token } = body ? JSON.parse(body) : {};
+      const id = String(refresh_token || '').replace(/^refresh-/, '');
+      const { rows } = await db.pool.query('select id, email from auth.users where id::text = $1', [id]);
+      if (!rows.length) return json(res, 400, { error: 'invalid_grant', error_description: 'Invalid Refresh Token' });
+      return json(res, 200, makeSession(rows[0]));
+    }
+    if (url.pathname === '/auth/v1/user') {
+      const user = userFromToken(req.headers.authorization);
+      return user ? json(res, 200, makeSession(user).user) : json(res, 401, { message: 'no session' });
+    }
+    json(res, 404, { message: `Not in the mock: ${req.method} ${url.pathname}` });
+  });
+  await new Promise((ok) => apiServer.listen(apiPort, '127.0.0.1', ok));
+  const apiUrl = `http://127.0.0.1:${apiServer.address().port}`;
+
+  let webServer = null;
+  if (webPort !== null) {
+    webServer = http.createServer((req, res) => {
+      const path = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/\/$/, '/index.html');
+      if (path === '/config.js') {
+        res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-cache' });
+        return res.end(`export const SUPABASE_URL = '${apiUrl}';\nexport const SUPABASE_KEY = 'test-anon-key';\n`);
+      }
+      const file = join(root, 'web', path);
+      if (!file.startsWith(join(root, 'web')) || !existsSync(file)) { res.writeHead(404); return res.end('not found'); }
+      res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      let body = readFileSync(file);
+      if (/\.(html|js)$/.test(file)) body = body.toString().replaceAll('?v=dev', `?v=${version}`).replaceAll("VERSION = 'dev'", `VERSION = '${version}'`);
+      res.end(body);
+    });
+    await new Promise((ok) => webServer.listen(webPort, '127.0.0.1', ok));
+  }
+  return {
+    apiUrl, stats, setVersion: (v) => { version = v; },
+    webUrl: webServer && `http://127.0.0.1:${webServer.address().port}`,
+    close: async () => { apiServer.closeAllConnections?.(); webServer?.closeAllConnections?.(); await Promise.all([new Promise((ok) => apiServer.close(ok)), webServer && new Promise((ok) => webServer.close(ok))]); },
+  };
+}
+
+// `node tests/local/server.mjs` builds a demo database and serves the shell at http://127.0.0.1:8080.
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const db = await buildDatabase('potluck_dev');
+  const alex = await db.addMember('alex');
+  await db.call('create_table', { name: 'notes', columns: [{ name: 'text', type: 'text' }] }, { user: alex });
+  await db.call('insert_row', { table_name: 'alex.notes', data: { text: 'hello' } }, { user: alex });
+  const s = await startServers(db, { apiPort: 54321, webPort: 8080 });
+  console.log(`API ${s.apiUrl}, shell ${s.webUrl}. Session for alex (paste into localStorage key sb-127-auth-token):`);
+  console.log(JSON.stringify(makeSession(alex, 7 * 24 * 3600)));
+}

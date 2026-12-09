@@ -114,3 +114,22 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .app-card.is-hidden { border-style: dashed; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .notice { margin: 0; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, #e0a021 18%, var(--panel)); }
+
+/* ---------- sync status ---------- */
+.sync-status { position: relative; }
+.sync-status .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); opacity: .6; }
+.sync-status[data-tone="ok"] .dot { background: #2e9d6a; opacity: 1; }
+.sync-status[data-tone="pending"] .dot { background: #e0a021; opacity: 1; }
+.sync-status[data-tone="error"] .dot { background: #c43c3c; opacity: 1; }
+.sync-status[data-tone="syncing"] .dot { background: var(--accent); opacity: 1; animation: pulse 1s ease-in-out infinite alternate; }
+@keyframes pulse { to { opacity: .35; } }
+.sync-status .count { position: absolute; top: 4px; right: 2px; min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; line-height: 16px;
+                      font-weight: 600; background: #e0a021; color: #fff; }
+.sync-status .count:empty { display: none; }
+.sync-panel { position: fixed; z-index: 45; top: 56px; right: 12px; width: min(340px, calc(100vw - 24px)); box-shadow: var(--shadow); }
+.sync-panel[hidden] { display: none; }
+.sync-panel .problems { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; }
+.sync-panel .problems p { margin: 0; font-size: 13px; }
+.toast { position: fixed; z-index: 60; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+         width: max-content; max-width: calc(100vw - 32px); padding: 10px 14px; border-radius: 8px; background: var(--text); color: var(--bg);
+         box-shadow: var(--shadow); font-size: 14px; cursor: pointer; }

@@ -57,6 +57,7 @@ export async function startCdn() {
   return {
     serve: (url, body, type = 'text/javascript') => extra.set(url, { body, type }),
     requests: (url) => counts.get(url) ?? 0,
+    urls: () => [...counts.keys()],
     close: () => new Promise((ok) => { server.closeAllConnections(); server.close(ok); }),
   };
 }

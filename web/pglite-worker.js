@@ -4,6 +4,8 @@
 import { PGlite } from 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.6.2/dist/index.js';
 import { worker } from 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.6.2/dist/worker/index.js';
 
+const ENTRIES = ['https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.6.2/dist/index.js', 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.6.2/dist/worker/index.js'];
+
 worker({
   async init(options) {
     const pg = await PGlite.create(options.dataDir);
@@ -18,9 +20,10 @@ worker({
       };
     }
     // Tell the page which CDN files this worker loaded (see app.js: on a first visit it fetches them
-    // again once the service worker has taken over, to keep them for offline use).
+    // again once the service worker has taken over, to keep them for offline use). Module imports aren't
+    // listed as resources, so name the entry modules too; the page follows their imports.
     const urls = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => u.startsWith('https://cdn.jsdelivr.net/npm/'));
-    new BroadcastChannel('potluck-cdn-files').postMessage([...urls, import.meta.url]);
+    new BroadcastChannel('potluck-cdn-files').postMessage([...urls, ...ENTRIES]);
     return pg;
   },
 });

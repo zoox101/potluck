@@ -58,6 +58,18 @@ db.subscribe('will.places', ({ event, new: row, old }) => { /* live updates from
 
 Pages run for whoever opens them, so `db.me()` is the viewer, and writes are attributed to the viewer.
 
+### Links between pages
+
+A plain link opens another page, and swiping back returns. Add a path to point at something inside it:
+
+```html
+<a href="#/gui/<id>/Taipei">Taipei</a>
+```
+
+- `db.path` is the path this page was opened with, decoded (`''` if none). Read it once at the start.
+- `db.setPath('day-3')` updates the page's own address without reloading it, so coming back to the page (or copying its link) reopens the same place.
+- `db.back()` returns to the page that linked here, or to the apps list.
+
 ### Pages work offline
 
 The site keeps a copy of every table on each device and syncs it whenever a connection works, so pages open instantly and keep working with no connection (or one that hangs). Write pages so this works:

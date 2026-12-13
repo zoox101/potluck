@@ -121,6 +121,33 @@ test('back online: sends the offline write and brings in the other one', async (
   assert.deepEqual((await notes()).sort(), ['first (alex)', 'from sam (sam)', 'written offline (alex)']);
 });
 
+test('links between apps: open at a path, and back returns to the same place, also offline', async () => {
+  const make = async (name, body) => (await db.call('create_gui', { name, code: `<!doctype html><head></head><body>${body}</body>`, reads: [] }, { user: alex })).id;
+  const target = await make('Target', `<p id="at"></p><button id="b" onclick="db.back()">back</button><button id="deep" onclick="history.pushState({n: 1}, '')">deep</button><script>at.textContent = 'at:' + db.path</script>`);
+  const source = await make('Source', `<p id="at"></p><button id="set" onclick="db.setPath('stop/7 é')">set</button><a href="#/gui/${target}/Taipei_101%20%3C%2Fscript%3E">go</a><script>at.textContent = 'at:' + db.path</script>`);
+  await syncNow();
+  await context.setOffline(true);
+  try {
+    const at = (name, text) => page.waitForFunction(([n, t]) => document.querySelector('iframe')?.title === n, [name, text])
+      .then(() => appFrame().waitForFunction((t) => document.querySelector('#at')?.textContent === t, text));
+    await page.goto(`${servers.webUrl}/#/gui/${source}`);
+    await at('Source', 'at:');
+    await appFrame().click('#set');
+    await appFrame().click('a');
+    await at('Target', 'at:Taipei_101 </script>');
+    await appFrame().click('#deep');
+    await page.evaluate(() => history.back()); // inside the target app
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('iframe').getAttribute('title'), 'Target');
+    await page.evaluate(() => history.back());
+    await at('Source', 'at:stop/7 é');
+    await appFrame().click('a');
+    await at('Target', 'at:Taipei_101 </script>');
+    await appFrame().click('#b');
+    await at('Source', 'at:stop/7 é');
+  } finally { await context.setOffline(false); }
+});
+
 test('a network that hangs: starts at once, works, and reports offline after the timeout', async () => {
   const hang = () => {}; // never answers
   await context.route(`${servers.apiUrl}/**`, hang);

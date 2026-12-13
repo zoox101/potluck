@@ -133,7 +133,7 @@ async function render() {
   closeSyncPanel();
   main.className = '';
   const turn = ++renders;
-  const [, route, id] = location.hash.split('/');
+  const [, route, id, ...rest] = location.hash.split('/');
   if (route === 'edit') { info = null; renderSignedOutTop(); return renderEditGuide(); }
   // Signed in as far as this device knows: the session supabase-js keeps, read straight from storage so
   // starting never waits on the network (an expired token is renewed in the background once online).
@@ -155,7 +155,7 @@ async function render() {
   if (store?.uid !== user.id) openStore(user);
   if (!store.info?.me) return renderSetup(user, turn);
   info = { ...store.info, email: user.email };
-  if (route === 'gui' && id) return renderGui(id, turn);
+  if (route === 'gui' && id) return renderGui(id, turn, rest.join('/'));
   if (route === 'settings') return renderSettings();
   renderDashboard();
 }
@@ -502,7 +502,8 @@ async function renderKeys() {
 }
 
 // Apps open from the copy kept on this device; one not kept yet is downloaded first.
-async function renderGui(id, turn) {
+// `path` is what follows the id in the address: the place inside the app a link points to.
+async function renderGui(id, turn, path) {
   const listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
   let gui = await store.gui(id);
@@ -526,12 +527,14 @@ async function renderGui(id, turn) {
   const frame = main.querySelector('iframe');
   const unbridge = bridge(frame);
   cleanup = () => { unbridge(); document.title = 'Potluck'; };
-  frame.srcdoc = withSdk(gui.doc);
+  frame.srcdoc = withSdk(gui.doc, path);
 }
 
 // Put the SDK first in <head> so GUI scripts can use `db` right away.
-function withSdk(code) {
-  return /<head[^>]*>/i.test(code) ? code.replace(/<head[^>]*>/i, (m) => m + SDK) : SDK + code;
+function withSdk(code, path) {
+  try { path = decodeURIComponent(path); } catch {}
+  const sdk = `${SDK}<script>db.path = ${JSON.stringify(path).replace(/</g, '\\u003c')};</script>`;
+  return /<head[^>]*>/i.test(code) ? code.replace(/<head[^>]*>/i, (m) => m + sdk) : sdk + code;
 }
 
 // Relay a GUI's db calls to the device copy, and its subscriptions to the device copy's change events.
@@ -549,6 +552,14 @@ function bridge(frame) {
         send({ type: 'reply', id: m.id, error: err.message });
       }
     }
+    // Links between apps: the sandbox can't change the address itself.
+    if (m.type === 'open' && /^#\/gui\/[\w-]+(\/|$)/.test(m.hash)) {
+      if (m.hash === location.hash) return;
+      history.pushState({ linked: true }, '', m.hash);
+      act(render)();
+    }
+    if (m.type === 'path') history.replaceState(history.state, '', `${location.hash.split('/').slice(0, 3).join('/')}${m.path ? `/${encodeURIComponent(m.path)}` : ''}`);
+    if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');
     if (m.type === 'subscribe') {
       if (s.failed) { // no device copy: live updates straight from the server
         const [schema, table] = String(m.table).split('.');

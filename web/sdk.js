@@ -45,8 +45,18 @@ export const SDK = `<script>
     links.set(path, { url, until: Date.now() + 60e3 });
     return url;
   };
+  // <a href="#/gui/<id>/<path>"> opens another app; the shell does it, since the sandbox can't.
+  addEventListener('click', (e) => {
+    const hash = e.target.closest?.('a[href^="#/gui/"]')?.getAttribute('href');
+    if (!hash || e.defaultPrevented) return;
+    e.preventDefault();
+    parent.postMessage({ type: 'open', hash }, '*');
+  });
   window.db = {
     call,
+    path: '', // what followed the id in the link that opened this app, e.g. 'Taipei' (set by the shell)
+    setPath: (path) => parent.postMessage({ type: 'path', path: String(path ?? '') }, '*'),
+    back: () => parent.postMessage({ type: 'back' }, '*'),
     query: (sql) => call('query', { sql }),
     insert: (table_name, data) => call('insert_row', { table_name, data }),
     update: (table_name, id, data) => call('update_row', { table_name, id, data }),

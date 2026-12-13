@@ -82,6 +82,17 @@ The site keeps a copy of every table on each device and syncs it whenever a conn
 - Load libraries with `<script src="https://...">` and stylesheets with `<link rel="stylesheet" href="https://...">` from a CDN: the site stores them with the page. Code fetched other ways (`import` from a URL, `fetch` at runtime), map tiles and images from the web need a connection.
 - `db.sync.status` is the device's sync state (`{state: 'synced' | 'syncing' | 'offline' | 'error' | 'idle', pending, lastSync}`), `db.sync.on(fn)` calls `fn` with it now and on every change, and `db.sync.now()` syncs at once. Most pages don't need these; the site shows sync state in its top bar.
 
+### Offer a download for offline use
+
+Tables always sync. Files are bigger, so people choose: call `db.offline` once at the start with every stored file the page needs offline and their rough total size, and Potluck shows a download button (with the size) in its top bar, then progress, then a check. Don't build your own.
+
+```js
+db.offline(['will/taiwan/101.jpg', 'will/taiwan/map.webp'], 2.4e6);  // resolves once all of them are on this device
+```
+
+- Files people look at are kept even without it, so don't fetch files just to save them.
+- On a device that downloaded the page, a changed list updates itself the next time the page opens: new files are fetched, dropped ones deleted. A file is only fetched once per path, so give changed content a new path.
+
 ## 4. Files (images and other large data)
 
 Store files in Potluck's private file storage, not in tables. Every path starts with its owner's username (`will/taiwan/101.jpg`). Members can read every file; a member can write and delete only files in their own folder. Files are private: you show one through a signed link that lasts 24 hours, so store the path, never the link. Max 50 MB per file.

@@ -219,11 +219,13 @@ function renderTop(title, g = null) {
   topBar.innerHTML = `
     <button class="icon-button" id="menu" aria-label="Open menu" aria-controls="drawer">${icon('menu')}</button>
     <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span></a>
+    <button id="download" hidden></button>
     <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><span class="dot"></span><span class="count"></span></button>
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
   topBar.querySelector('#menu').onclick = openDrawer;
   topBar.querySelector('#syncstatus').onclick = toggleSyncPanel;
   drawSyncStatus();
+  drawDownload();
   topBar.querySelector('#copylink').onclick = act(copyLink);
   hydrateTiles(topBar);
 }
@@ -525,7 +527,7 @@ async function renderGui(id, turn, path) {
   main.className = 'full';
   main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${esc(meta.name)}"></iframe>`;
   const frame = main.querySelector('iframe');
-  const unbridge = bridge(frame);
+  const unbridge = bridge(frame, id);
   cleanup = () => { unbridge(); document.title = 'Potluck'; };
   frame.srcdoc = withSdk(gui.doc, path);
 }
@@ -538,7 +540,7 @@ function withSdk(code, path) {
 }
 
 // Relay a GUI's db calls to the device copy, and its subscriptions to the device copy's change events.
-function bridge(frame) {
+function bridge(frame, id) {
   const s = store;
   const unsubs = [];
   const send = (msg) => frame.contentWindow?.postMessage(msg, '*');
@@ -547,7 +549,8 @@ function bridge(frame) {
     const m = e.data || {};
     if (m.type === 'call') {
       try {
-        send({ type: 'reply', id: m.id, data: await handle(s, m.method, m.args || {}) });
+        const data = m.method === 'offline' ? await offerDownload(id, m.args) : await handle(s, m.method, m.args || {});
+        send({ type: 'reply', id: m.id, data });
       } catch (err) {
         send({ type: 'reply', id: m.id, error: err.message });
       }
@@ -629,6 +632,7 @@ function nudgeOnChange(s, table) {
 function openStore(user) {
   store = new Store({ uid: user.id, rpc });
   const s = store;
+  caches.delete(`potluck-files-${s.uid}`); // from before downloads were a choice; this line can go in 2027
   s.ready.catch((err) => { s.failed = err; console.warn('[potluck] no device database; working online only', err); });
   s.onStatus(drawSyncStatus);
   s.onProblem((message) => toast(message));
@@ -730,7 +734,7 @@ function toast(message) {
 // as a Blob. Uploading, listing fresh and removing need a connection.
 const FILE_LINK_SECONDS = 24 * 3600;
 const files = () => sb.storage.from('files');
-const fileCache = () => caches.open(`potluck-files-${store.uid}`);
+const fileCache = () => caches.open(`potluck-files2-${store.uid}`);
 const fileKey = (path) => new URL(`potluck-cache/${store.uid}/file/${path.split('/').map(encodeURIComponent).join('/')}`, location.href).href;
 const cleanPath = (p) => {
   const path = String(p ?? '').replace(/^\/+/, '');
@@ -806,6 +810,112 @@ const FILE_METHODS = {
     return full;
   },
 };
+
+// ---------- downloads ----------
+
+// An app lists the files it needs to work fully offline (db.offline). The top bar offers them as one
+// download. The choice is kept per device, as the list of files downloaded; when the app later lists
+// other files, the new ones are fetched and the old ones deleted.
+const downloads = new Map(); // app id -> {id, paths, bytes, done, run, waiting}
+const choiceKey = (id) => `potluck:download:${store.uid}:${id}`;
+const chosen = (id) => JSON.parse(localStorage.getItem(choiceKey(id)));
+const isSaved = (d) => d.done === d.paths.length;
+
+async function offerDownload(id, { paths, bytes }) {
+  const d = downloads.get(id) ?? { id, done: 0, waiting: [] };
+  d.paths = [...new Set(paths.map(cleanPath))];
+  d.bytes = Number(bytes) || 0;
+  downloads.set(id, d);
+  if (chosen(id)) startDownload(d); else drawDownload();
+  return new Promise((ok) => d.waiting.push(ok));
+}
+
+async function startDownload(d) {
+  const run = d.run = {}; // a newer run, or none, stops this one
+  const before = chosen(d.id) ?? [];
+  localStorage.setItem(choiceKey(d.id), JSON.stringify(d.paths));
+  navigator.storage?.persist?.().catch(() => {}); // ask the browser not to clear it
+  try {
+    await deleteFiles(before.filter((p) => !d.paths.includes(p)));
+    const cache = await fileCache();
+    const have = new Set((await cache.keys()).map((r) => r.url));
+    const missing = d.paths.filter((p) => !have.has(fileKey(p)));
+    d.done = d.paths.length - missing.length;
+    drawDownload();
+    for (let i = 0; i < missing.length && d.run === run; i += 200) {
+      const { data, error } = await files().createSignedUrls(missing.slice(i, i + 200), FILE_LINK_SECONDS);
+      if (error) throw error;
+      await parallel(data, 4, async ({ path, signedUrl }) => {
+        if (d.run !== run) return;
+        if (!signedUrl) throw new Error(`File not found: ${path}`);
+        const blob = await fetchFile(signedUrl);
+        if (d.run !== run) return;
+        await cache.put(fileKey(path), new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream' } }));
+        if (d.run !== run) return;
+        d.done++;
+        drawDownload();
+      });
+    }
+    if (d.run === run && isSaved(d)) d.waiting.splice(0).forEach((ok) => ok(true));
+  } catch (err) {
+    console.warn('[potluck] download stopped', err);
+    if (d.run === run && err.name === 'QuotaExceededError') toast('Not enough space on this device');
+  }
+  if (d.run === run) { d.run = null; drawDownload(); }
+}
+
+async function fetchFile(url, tries = 3) {
+  try {
+    const res = await fetchWithTimeout(url, {}, 60000);
+    if (!res.ok) throw new Error(res.statusText);
+    return await res.blob();
+  } catch (err) {
+    if (tries <= 1) throw err;
+    return fetchFile(url, tries - 1);
+  }
+}
+
+// Delete files from this device, except those another downloaded app needs.
+async function deleteFiles(paths) {
+  if (!paths.length) return;
+  const prefix = choiceKey('');
+  const needed = new Set(Object.keys(localStorage).filter((k) => k.startsWith(prefix)).flatMap((k) => JSON.parse(localStorage.getItem(k))));
+  const cache = await fileCache();
+  await Promise.all(paths.filter((p) => !needed.has(p)).map((p) => cache.delete(fileKey(p))));
+}
+
+async function removeDownload(d) {
+  d.run = null;
+  const paths = chosen(d.id) ?? [];
+  localStorage.removeItem(choiceKey(d.id));
+  d.done = 0;
+  drawDownload();
+  await deleteFiles(paths);
+}
+
+// The top bar's button: size to download, progress, or a check. Stopped partway, tapping resumes.
+function drawDownload() {
+  const button = topBar.querySelector('#download');
+  const [, route, id] = location.hash.split('/');
+  const d = route === 'gui' && store && downloads.get(id);
+  if (!button || !d || !d.paths.length) { if (button) button.hidden = true; return; }
+  const size = `${Math.max(1, Math.round(d.bytes / 1e6))} MB`;
+  const percent = Math.floor(100 * d.done / d.paths.length);
+  const state = !chosen(id) ? 'off' : d.run && !isSaved(d) ? 'busy' : isSaved(d) ? 'saved' : 'stopped';
+  const label = { off: `Download for offline use, ${size}`, busy: `Downloading, ${percent}%`, saved: `Downloaded, ${size}`, stopped: `Resume download, ${percent}%` }[state];
+  button.hidden = false;
+  button.className = 'icon-button download';
+  button.dataset.state = state;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.innerHTML = state === 'busy' ? `<span class="ring" style="--p:${percent}%"></span>${percent}%`
+    : state === 'saved' ? icon('circle-check') : `${icon('download')}${state === 'off' ? size : `${percent}%`}`;
+  button.onclick = act(() => {
+    if (state === 'off' || state === 'stopped') return startDownload(d);
+    if (confirm(state === 'busy' ? 'Stop and remove this download?' : `Remove this download (${size}) from this device?`)) return removeDownload(d);
+  });
+}
+addEventListener('online', () => { for (const d of downloads.values()) if (store && chosen(d.id) && !d.run && !isSaved(d)) startDownload(d); });
 
 // Saves the copied key to <home>/.config/potluck/agent.key, where llms.txt tells agents to look.
 const SAVE_KEY = {

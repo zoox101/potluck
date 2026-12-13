@@ -107,6 +107,8 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
 // runs as it does on the live site; change it later with setVersion().
 export async function startServers(db, { apiPort = 54321, webPort = null, version = 'dev' } = {}) {
   const stats = { rpc: [] };
+  const stored = new Map(); // file storage: path -> Buffer; reads are counted in stats.files
+  stats.files = [];
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS', 'Access-Control-Expose-Headers': '*' };
   const json = (res, status, body) => { res.writeHead(status, { ...cors, 'Content-Type': 'application/json' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
   const apiServer = http.createServer(async (req, res) => {
@@ -123,6 +125,16 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
       } catch (err) {
         return json(res, err.status || 400, { message: err.message, code: err.code || '' });
       }
+    }
+    if (url.pathname === '/storage/v1/object/sign/files' && req.method === 'POST') {
+      return json(res, 200, JSON.parse(body).paths.map((path) => (stored.has(path)
+        ? { path, error: null, signedURL: `/object/sign/files/${path}?token=t` } : { path, error: 'Either the object does not exist or you do not have access to it', signedURL: null })));
+    }
+    if (url.pathname.startsWith('/storage/v1/object/sign/files/')) {
+      const path = decodeURIComponent(url.pathname.slice('/storage/v1/object/sign/files/'.length));
+      stats.files.push(path);
+      res.writeHead(stored.has(path) ? 200 : 404, { ...cors, 'Content-Type': 'application/octet-stream' });
+      return res.end(stored.get(path));
     }
     if (url.pathname === '/auth/v1/logout') return json(res, 204);
     if (url.pathname === '/auth/v1/token') {
@@ -159,7 +171,7 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
     await new Promise((ok) => webServer.listen(webPort, '127.0.0.1', ok));
   }
   return {
-    apiUrl, stats, setVersion: (v) => { version = v; },
+    apiUrl, stats, stored, setVersion: (v) => { version = v; },
     webUrl: webServer && `http://127.0.0.1:${webServer.address().port}`,
     close: async () => { apiServer.closeAllConnections?.(); webServer?.closeAllConnections?.(); await Promise.all([new Promise((ok) => apiServer.close(ok)), webServer && new Promise((ok) => webServer.close(ok))]); },
   };

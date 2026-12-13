@@ -484,7 +484,7 @@ export class Store {
     try { await this.ready; await this.pg.close(); } catch {}
     await new Promise((ok) => { const r = indexedDB.deleteDatabase(`/pglite/potluck-${this.uid}`); r.onsuccess = r.onerror = r.onblocked = () => ok(); });
     await caches.delete(`potluck-guis-${this.uid}`);
-    await caches.delete(`potluck-files-${this.uid}`);
+    await caches.delete(`potluck-files2-${this.uid}`);
     for (const k of Object.keys(localStorage)) if (k.startsWith('potluck:') && k.includes(this.uid)) localStorage.removeItem(k);
   }
 }
@@ -552,12 +552,18 @@ export async function prepareDoc(code) {
 const KEEP_SUBSETS = new Set(['latin', 'latin-ext']);
 async function inlineCss(css, base, budget) {
   // Google Fonts marks each @font-face with its subset: /* cyrillic */ @font-face {...}
-  return replaceAsync(css, /(\/\*\s*([\w-]+)\s*\*\/\s*)?(@font-face\s*\{[^}]*\})|url\(\s*(["']?)([^"')]+)\4\s*\)/g,
-    async (all, comment, subset, face, q, ref) => {
+  return replaceAsync(css, /(\/\*\s*([\w-]+)\s*\*\/\s*)?(@font-face\s*\{[^}]*\})|url\(\s*(["']?)[^"')]+\4\s*\)/g,
+    async (all, comment, subset, face) => {
       if (face) {
         if (subset && !KEEP_SUBSETS.has(subset)) return absoluteUrls(all, base);
-        return (comment || '') + await inlineCss(face, base, budget);
+        return (comment || '') + await inlineUrls(face, base, budget);
       }
+      return inlineUrls(all, base, budget);
+    });
+}
+async function inlineUrls(css, base, budget) {
+  return replaceAsync(css, /url\(\s*(["']?)([^"')]+)\1\s*\)/g,
+    async (all, q, ref) => {
       if (/^(data:|#)/.test(ref)) return all;
       const url = new URL(ref, base).href;
       if (budget.left <= 0) return `url("${url}")`;

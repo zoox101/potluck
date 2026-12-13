@@ -41,7 +41,7 @@ before(async () => {
   guiId = (await asAlex('create_gui', { name: 'Notes', code: APP, reads: ['alex.notes'], icon: 'notebook' })).id;
   cdn = await startCdn();
   cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.js', 'window.fakeLib = "loaded";');
-  cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.css', 'body { --fake: styled; background: url(img.png); }', 'text/css');
+  cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.css', '/* latin */ @font-face { font-family: F; src: url(img.png); } body { --fake: styled; background: url(img.png); }', 'text/css');
   cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/img.png', 'not really a png', 'image/png');
   servers = await startServers(db, { apiPort: 54321, webPort: 8080, version: 'test1' });
   browser = await chromium.launch(chromiumOptions);
@@ -146,6 +146,64 @@ test('links between apps: open at a path, and back returns to the same place, al
     await appFrame().click('#b');
     await at('Source', 'at:stop/7 é');
   } finally { await context.setOffline(false); }
+});
+
+test('downloads: a choice per app, then offline, updated when the list changes, and removable', async () => {
+  const app = (paths) => `<!doctype html><head></head><body><p id="s"></p><script>
+    db.offline(${JSON.stringify(paths)}, 3e6).then(() => { s.textContent = 'all saved'; });
+  </script></body>`;
+  for (const n of ['a', 'b', 'c', 'd']) servers.stored.set(`alex/${n}.bin`, Buffer.from(n));
+  const create = async (name, paths) => (await db.call('create_gui', { name, code: app(paths), reads: [] }, { user: alex })).id;
+  const one = await create('Files one', ['alex/a.bin', 'alex/b.bin']);
+  const two = await create('Files two', ['alex/b.bin', 'alex/missing.bin']);
+  await syncNow();
+  const show = async (id) => { await page.goto(`${servers.webUrl}/#/`); await page.waitForSelector('.app-card'); await page.goto(`${servers.webUrl}/#/gui/${id}`); await page.waitForSelector('iframe'); await appFrame().waitForSelector('#s', { state: 'attached' }); };
+  const state = (s) => page.waitForSelector(`#download[data-state="${s}"]`);
+  const kept = () => page.evaluate(async () => {
+    const name = (await caches.keys()).find((k) => k.startsWith('potluck-files2-'));
+    return (await (await caches.open(name)).keys()).map((r) => r.url.split('/').pop()).filter((n) => n.endsWith('.bin')).sort();
+  });
+
+  await show(one);
+  await state('off');
+  assert.match(await page.locator('#download').textContent(), /3 MB/);
+  assert.deepEqual(servers.stats.files, [], 'nothing is fetched until asked');
+  await page.click('#download');
+  await state('saved');
+  await appFrame().waitForFunction(() => s.textContent === 'all saved');
+  assert.deepEqual(await kept(), ['a.bin', 'b.bin']);
+
+  await context.setOffline(true);
+  await show(one);
+  await state('saved');
+  assert.equal(await appFrame().evaluate(async () => (await db.call('file_urls', { paths: ['alex/a.bin'] }))['alex/a.bin'].text()), 'a');
+  await context.setOffline(false);
+
+  await db.call('update_gui_code', { id: one, code: app(['alex/b.bin', 'alex/c.bin']) }, { user: alex });
+  await syncNow();
+  await show(one);
+  await appFrame().waitForFunction(() => s.textContent === 'all saved');
+  assert.deepEqual(await kept(), ['b.bin', 'c.bin'], 'the new list replaced the old one');
+  assert.deepEqual([...servers.stats.files].sort(), ['alex/a.bin', 'alex/b.bin', 'alex/c.bin'], 'each file fetched once');
+
+  await show(two);
+  await state('off');
+  await page.click('#download');
+  await state('stopped');
+  servers.stored.set('alex/missing.bin', Buffer.from('m'));
+  await page.click('#download');
+  await state('saved');
+
+  page.once('dialog', (d) => d.accept());
+  await show(one);
+  await state('saved');
+  await page.click('#download');
+  await state('off');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await kept(), ['b.bin', 'missing.bin'], 'a file another download needs stays');
+  await page.goto(`${servers.webUrl}/#/`);
+  await page.waitForSelector('.app-card');
+  assert.equal(await page.locator('#download:visible').count(), 0);
 });
 
 test('a network that hangs: starts at once, works, and reports offline after the timeout', async () => {

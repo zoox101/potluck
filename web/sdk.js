@@ -68,6 +68,9 @@ export const SDK = `<script>
     subscribe: (table, fn) => { const sub = ++n; subs[sub] = fn; parent.postMessage({ type: 'subscribe', sub, table }, '*'); },
     upload: (path, file, contentType) => call('file_upload', { path, file, contentType }),
     fileUrl,
+    // The files this app needs to work fully offline, and roughly how many bytes they take. The shell offers
+    // them as a download in the top bar. Resolves once they are all on this device (maybe never).
+    offline: (paths, bytes) => call('offline', { paths, bytes }),
     listFiles: (folder = '') => call('file_list', { folder }),
     removeFile: (path) => call('file_remove', { path }),
     // Sync state of this device: {state: 'synced' | 'syncing' | 'offline' | 'error' | 'idle', pending,

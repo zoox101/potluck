@@ -116,6 +116,12 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .notice { margin: 0; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, #e0a021 18%, var(--panel)); }
 
 /* ---------- sync status ---------- */
+.download { width: auto; gap: 5px; padding: 0 8px; font-size: 13px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.download[hidden] { display: none; }
+.download[data-state="saved"] { color: #2e9d6a; }
+.download[data-state="stopped"] { color: #b97d0b; }
+.download .ring { width: 18px; height: 18px; border-radius: 50%; background: conic-gradient(var(--accent) var(--p), var(--line) 0);
+                  -webkit-mask: radial-gradient(closest-side, #0000 62%, #000 66%); mask: radial-gradient(closest-side, #0000 62%, #000 66%); }
 .sync-status { position: relative; }
 .sync-status .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); opacity: .6; }
 .sync-status[data-tone="ok"] .dot { background: #2e9d6a; opacity: 1; }

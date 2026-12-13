@@ -186,6 +186,11 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
   assert.deepEqual(await kept(), ['b.bin', 'c.bin'], 'the new list replaced the old one');
   assert.deepEqual([...servers.stats.files].sort(), ['alex/a.bin', 'alex/b.bin', 'alex/c.bin'], 'each file fetched once');
 
+  const marked = () => page.locator('.app-card:has(.downloaded) strong').allTextContents();
+  await page.goto(`${servers.webUrl}/#/`);
+  await page.waitForSelector('.downloaded');
+  assert.deepEqual(await marked(), ['Files one'], 'the apps page marks downloaded apps');
+
   await show(two);
   await state('off');
   await page.click('#download');
@@ -204,6 +209,8 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
   await page.goto(`${servers.webUrl}/#/`);
   await page.waitForSelector('.app-card');
   assert.equal(await page.locator('#download:visible').count(), 0);
+  await page.waitForSelector('.downloaded');
+  assert.deepEqual(await marked(), ['Files two']);
 });
 
 test('a network that hangs: starts at once, works, and reports offline after the timeout', async () => {

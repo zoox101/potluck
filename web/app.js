@@ -220,7 +220,7 @@ function renderTop(title, g = null) {
     <button class="icon-button" id="menu" aria-label="Open menu" aria-controls="drawer">${icon('menu')}</button>
     <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span></a>
     <button id="download" hidden></button>
-    <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><span class="dot"></span><span class="count"></span></button>
+    <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span></button>
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
   topBar.querySelector('#menu').onclick = openDrawer;
   topBar.querySelector('#syncstatus').onclick = toggleSyncPanel;
@@ -415,13 +415,14 @@ function renderDashboard() {
     <h1>Apps</h1>
     <div class="apps">${listedApps().map((g) => `
       <a class="app-card ${g.visibility === 'hidden' ? 'is-hidden' : ''}" href="#/gui/${g.id}">
-        <span class="card-top">${tile(g, 'lg')}${badge(g, true)}</span>
+        <span class="card-top">${tile(g, 'lg')}<span class="marks" data-app="${g.id}">${badge(g, true)}</span></span>
         <strong>${esc(g.name)}</strong>
         ${g.description ? `<span class="desc">${esc(g.description)}</span>` : ''}
         <span class="by">by ${esc(g.owner)}</span>
       </a>`).join('') || '<p class="muted">No apps yet. Ask your agent to add one.</p>'}
     </div>`;
   hydrateTiles(main);
+  markDownloads();
 }
 
 // Apps as listed: starred, then default, then hidden (hidden ones only for their owner); A-Z within each.
@@ -652,6 +653,14 @@ addEventListener('online', () => store?.syncSoon(0));
 addEventListener('focus', () => store?.syncSoon(0));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') store?.syncSoon(0); });
 
+// Sync icons (Lucide clouds), built in so they show with no connection.
+const CLOUDS = {
+  idle: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+  ok: '<path d="m17 15-5.5 5.5L9 18"/><path d="M5.516 16.07A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 3.501 7.327"/>',
+  pending: '<path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/>',
+  off: '<path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/><path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07"/>',
+  error: '<path d="M12 12v4"/><path d="M12 20h.01"/><path d="M17 18h.5a1 1 0 0 0 0-9h-1.79A7 7 0 1 0 7 17.708"/>',
+};
 const SYNC_LABELS = {
   idle: 'Not synced yet', syncing: 'Syncing…', synced: 'Up to date', offline: 'Offline', error: 'Sync problem',
 };
@@ -664,7 +673,9 @@ function drawSyncStatus() {
   const button = topBar.querySelector('#syncstatus');
   if (!button || !store) return;
   const st = store.status;
-  const tone = st.state === 'syncing' ? 'syncing' : st.state === 'error' ? 'error' : st.pending ? 'pending' : st.state === 'synced' ? 'ok' : 'off';
+  const tone = st.state === 'syncing' ? 'syncing' : st.state === 'error' ? 'error' : st.pending ? 'pending' : st.state === 'synced' ? 'ok' : st.state === 'offline' ? 'off' : 'idle';
+  // Syncs run every half minute: the icon only pulses during one, rather than changing back and forth.
+  if (tone !== 'syncing') button.querySelector('svg').innerHTML = CLOUDS[tone];
   button.dataset.tone = tone;
   button.querySelector('.count').textContent = st.pending ? String(st.pending) : '';
   button.title = syncSummary(st);
@@ -861,7 +872,18 @@ async function startDownload(d) {
     console.warn('[potluck] download stopped', err);
     if (d.run === run && err.name === 'QuotaExceededError') toast('Not enough space on this device');
   }
-  if (d.run === run) { d.run = null; drawDownload(); }
+  if (d.run === run) { d.run = null; drawDownload(); markDownloads(); }
+}
+
+// On the apps page, a check on every app whose download is all on this device.
+async function markDownloads() {
+  const marks = [...main.querySelectorAll('.marks')].filter((el) => chosen(el.dataset.app));
+  if (!marks.length) return;
+  const have = new Set((await (await fileCache()).keys()).map((r) => r.url));
+  for (const el of marks) {
+    if (el.querySelector('.downloaded') || !chosen(el.dataset.app)?.every((p) => have.has(fileKey(p)))) continue;
+    el.insertAdjacentHTML('afterbegin', `<span class="badge downloaded" title="Downloaded">${icon('circle-check')}<span class="sr-only">Downloaded</span></span>`);
+  }
 }
 
 async function fetchFile(url, tries = 3) {

@@ -54,7 +54,11 @@ await db.createTable('votes', [{ name: 'place_id', type: 'bigint' }]);
 await db.addColumn('will.places', { name: 'rating', type: 'integer' });
 await db.describe(); await db.me();                          // me() is the viewer's username
 db.subscribe('will.places', ({ event, new: row, old }) => { /* live updates from everyone */ });
+const stop = db.location.watch((p) => { /* p: {lat, lng, accuracy, heading, speed, at} */ }, (err) => {}, { precise: false });
+const here = await db.location.get({ precise: true });       // one fix
 ```
+
+`db.location` is the viewer's location. The site asks for permission and reads it (pages can't), only while the page is on screen, so it also works offline. `precise: true` uses GPS and more battery: use it briefly (e.g. after a "locate me" tap) and watch without it otherwise. Call `stop()` when the page stops showing the location.
 
 Pages run for whoever opens them, so `db.me()` is the viewer, and writes are attributed to the viewer.
 

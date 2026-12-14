@@ -5,6 +5,7 @@ export const SDK = `<script>
 (() => {
   let n = 0; const pending = {}; const subs = {};
   let syncStatus = null; const syncFns = new Set();
+  const geo = {};
   addEventListener('message', (e) => {
     if (e.source !== parent) return;
     const m = e.data || {};
@@ -13,6 +14,7 @@ export const SDK = `<script>
       m.error ? p.reject(new Error(m.error)) : p.resolve(m.data);
     }
     if (m.type === 'change' && subs[m.sub]) subs[m.sub](m.payload);
+    if (m.type === 'geo' && geo[m.sub]) { const [ok, fail] = geo[m.sub]; m.error ? fail?.(new Error(m.error)) : ok(m.position); }
     if (m.type === 'sync') { syncStatus = m.status; syncFns.forEach((fn) => { try { fn(m.status); } catch (err) { console.error(err); } }); }
   });
   const call = (method, args = {}) => new Promise((resolve, reject) => {
@@ -73,6 +75,19 @@ export const SDK = `<script>
     offline: (paths, bytes) => call('offline', { paths, bytes }),
     listFiles: (folder = '') => call('file_list', { folder }),
     removeFile: (path) => call('file_remove', { path }),
+    // The viewer's location, read by the shell (apps can't ask for it themselves). watch(fn, onError, {precise})
+    // calls fn({lat, lng, accuracy, heading, speed, at}) on every fix while the app is on screen and returns a
+    // stop function; precise asks for GPS accuracy, which costs more battery. get({precise}) gives one fix.
+    location: {
+      watch(fn, onError, opts = {}) {
+        const sub = ++n; geo[sub] = [fn, onError];
+        parent.postMessage({ type: 'geo-watch', sub, precise: !!opts.precise }, '*');
+        return () => { delete geo[sub]; parent.postMessage({ type: 'geo-stop', sub }, '*'); };
+      },
+      get(opts = {}) {
+        return new Promise((ok, fail) => { const stop = db.location.watch((p) => { stop(); ok(p); }, (e) => { stop(); fail(e); }, opts); });
+      },
+    },
     // Sync state of this device: {state: 'synced' | 'syncing' | 'offline' | 'error' | 'idle', pending,
     // lastSync, problems}. on(fn) calls fn now and on every change; now() syncs at once.
     sync: {

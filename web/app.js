@@ -565,6 +565,8 @@ function bridge(frame, id) {
     }
     if (m.type === 'path') history.replaceState(history.state, '', `${location.hash.split('/').slice(0, 3).join('/')}${m.path ? `/${encodeURIComponent(m.path)}` : ''}`);
     if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');
+    if (m.type === 'geo-watch') watchLocation(m.sub, !!m.precise);
+    if (m.type === 'geo-stop') stopLocation(m.sub);
     if (m.type === 'subscribe') {
       if (s.failed) { // no device copy: live updates straight from the server
         const [schema, table] = String(m.table).split('.');
@@ -578,6 +580,21 @@ function bridge(frame, id) {
       }
     }
   };
+  // Location for the app: read here (a sandboxed frame can't ask for it), only while the page is on screen.
+  const watches = new Map(); // sub -> {precise, id}
+  const startWatch = (sub, w) => {
+    if (!navigator.geolocation) { send({ type: 'geo', sub, error: 'Location is not available on this device' }); return; }
+    w.id = navigator.geolocation.watchPosition(
+      ({ coords: c, timestamp }) => send({ type: 'geo', sub, position: { lat: c.latitude, lng: c.longitude, accuracy: c.accuracy, heading: c.heading, speed: c.speed, at: timestamp } }),
+      (err) => send({ type: 'geo', sub, error: err.code === 1 ? 'Location permission was denied' : err.message || 'Location unavailable' }),
+      { enableHighAccuracy: w.precise, maximumAge: w.precise ? 5000 : 30000 }); // no timeout: standing still isn't an error
+  };
+  const pauseWatch = (w) => { if (w.id != null) navigator.geolocation.clearWatch(w.id); w.id = null; };
+  const watchLocation = (sub, precise) => { const w = { precise, id: null }; watches.set(sub, w); if (!document.hidden) startWatch(sub, w); };
+  const stopLocation = (sub) => { const w = watches.get(sub); if (w) pauseWatch(w); watches.delete(sub); };
+  const onVisibility = () => watches.forEach((w, sub) => (document.hidden ? pauseWatch(w) : w.id == null && startWatch(sub, w)));
+  document.addEventListener('visibilitychange', onVisibility);
+  unsubs.push(() => { document.removeEventListener('visibilitychange', onVisibility); watches.forEach(pauseWatch); watches.clear(); });
   addEventListener('message', onMessage);
   unsubs.push(s.onStatus((status) => send({ type: 'sync', status })));
   frame.addEventListener('load', () => send({ type: 'sync', status: s.status }));

@@ -213,12 +213,13 @@ function renderSignedOutTop() {
   topBar.innerHTML = '<a href="#/" class="brand"><img src="icons/icon-192.png" class="brand-mark" alt="">Potluck</a>';
 }
 
-// The one bar for signed-in pages: menu button and the current page's title.
-function renderTop(title, g = null) {
+// The one bar for signed-in pages: menu button and the current page's title, and for an app the version
+// of it running on this device.
+function renderTop(title, g = null, version = null) {
   topBar.className = 'signed-in';
   topBar.innerHTML = `
     <button class="icon-button" id="menu" aria-label="Open menu" aria-controls="drawer">${icon('menu')}</button>
-    <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span></a>
+    <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span>${version ? `<small class="top-version" title="Version ${version} of this app is running on this device">v${version}</small>` : ''}</a>
     <button id="download" hidden></button>
     <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span></button>
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
@@ -523,7 +524,7 @@ async function renderGui(id, turn, path) {
   }
   if (turn !== renders) return;
   const meta = listed ?? gui;
-  renderTop(meta.name, meta);
+  renderTop(meta.name, meta, gui.version);
   document.title = `${meta.name} · Potluck`;
   main.className = 'full';
   main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${esc(meta.name)}"></iframe>`;

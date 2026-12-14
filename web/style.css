@@ -19,6 +19,7 @@ body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); 
 .top-title { flex: 1; min-width: 0; color: var(--text); text-decoration: none; font-weight: 600; font-size: 16px;
              display: flex; align-items: center; gap: 10px; }
 .top-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-version { flex: none; margin-left: -4px; color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0;
                border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
 .icon-button:hover { background: var(--hover); color: var(--text); }

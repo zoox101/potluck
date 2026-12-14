@@ -419,7 +419,7 @@ function renderDashboard() {
         <span class="card-top">${tile(g, 'lg')}<span class="marks" data-app="${g.id}">${badge(g, true)}</span></span>
         <strong>${esc(g.name)}</strong>
         ${g.description ? `<span class="desc">${esc(g.description)}</span>` : ''}
-        <span class="by">by ${esc(g.owner)}</span>
+        <span class="by">by ${esc(g.owner)} · v${g.version}</span>
       </a>`).join('') || '<p class="muted">No apps yet. Ask your agent to add one.</p>'}
     </div>`;
   hydrateTiles(main);
@@ -530,8 +530,25 @@ async function renderGui(id, turn, path) {
   main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${esc(meta.name)}"></iframe>`;
   const frame = main.querySelector('iframe');
   const unbridge = bridge(frame, id);
-  cleanup = () => { unbridge(); document.title = 'Potluck'; };
+  const unwatch = offerUpdate(id, gui.version);
+  cleanup = () => { unbridge(); unwatch(); document.title = 'Potluck'; };
   frame.srcdoc = withSdk(gui.doc, path);
+}
+
+// The open app keeps running the version it started with. Once a sync has kept a newer one on this device,
+// the top bar offers it; tapping reloads the app there (at the same place: the path stays in the address).
+function offerUpdate(id, running) {
+  let shown = false;
+  const check = async () => {
+    const kept = await store.gui(id).catch(() => null);
+    if (shown || !kept || !(kept.version > running) || location.hash.split('/')[2] !== id) return;
+    shown = true;
+    topBar.querySelector('.top-title')?.insertAdjacentHTML('afterend',
+      `<button class="top-update" id="appupdate" title="Version ${kept.version} is ready on this device" aria-label="Update to version ${kept.version}">Update</button>`);
+    topBar.querySelector('#appupdate').onclick = act(render);
+  };
+  check();
+  return store.onStatus(() => { check(); });
 }
 
 // Put the SDK first in <head> so GUI scripts can use `db` right away.

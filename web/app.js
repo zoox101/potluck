@@ -36,7 +36,11 @@ if ('serviceWorker' in navigator) {
   });
   navigator.serviceWorker.getRegistration().then((reg) => {
     if (hadWorker && reg?.waiting) reg.waiting.postMessage('activate');
-    else navigator.serviceWorker.register('sw.js').catch((err) => console.warn('[potluck] no offline shell', err));
+    else return navigator.serviceWorker.register('sw.js').then((r) => {
+      shellReg = r;
+      // A version found while the site is open waits; the Potluck top bar offers it (drawShellVersion).
+      r.addEventListener('updatefound', () => r.installing?.addEventListener('statechange', () => drawShellVersion()));
+    }).catch((err) => console.warn('[potluck] no offline shell', err));
   });
 }
 
@@ -61,6 +65,9 @@ const topBar = document.getElementById('top');
 const drawer = document.getElementById('drawer');
 let cleanup = () => {};
 let info = null; // latest describe() result while signed in; feeds the drawer
+// This copy of the site: BUILD counts the commits it was made from, COMMIT names the last (both set on deploy).
+const BUILD = 'dev', COMMIT = 'dev';
+let shellReg = null, shellChecked = 0;
 let store = null; // the signed-in member's device copy (local.js)
 let renders = 0; // bumped by every render, so a slow one can tell it was superseded
 
@@ -215,11 +222,12 @@ function renderSignedOutTop() {
 
 // The one bar for signed-in pages: menu button and the current page's title, and for an app the version
 // of it running on this device.
-function renderTop(title, g = null, version = null) {
+function renderTop(title, g = null, version = null, versionTitle = '') {
   topBar.className = 'signed-in';
   topBar.innerHTML = `
     <button class="icon-button" id="menu" aria-label="Open menu" aria-controls="drawer">${icon('menu')}</button>
-    <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span>${version ? `<small class="top-version" title="Version ${version} of this app is running on this device">v${version}</small>` : ''}</a>
+    <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span>${version ? `<small class="top-version" title="${esc(versionTitle || `Version ${version} of this app is running on this device`)}">${/^\d+$/.test(version) ? 'v' : ''}${esc(version)}</small>` : ''}</a>
+    <span class="ver-state" id="verstate"></span>
     <button id="download" hidden></button>
     <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span></button>
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
@@ -411,7 +419,8 @@ function renderJoinProblem(err) {
 // ---------- signed-in pages ----------
 
 function renderDashboard() {
-  renderTop('Potluck');
+  renderTop('Potluck', null, BUILD, `Potluck version ${BUILD} (${COMMIT}) is running on this device`);
+  drawShellVersion();
   main.innerHTML = `
     <h1>Apps</h1>
     <div class="apps">${listedApps().map((g) => `
@@ -524,31 +533,53 @@ async function renderGui(id, turn, path) {
   }
   if (turn !== renders) return;
   const meta = listed ?? gui;
-  renderTop(meta.name, meta, gui.version);
+  renderTop(meta.name, meta, String(gui.version));
   document.title = `${meta.name} · Potluck`;
   main.className = 'full';
   main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${esc(meta.name)}"></iframe>`;
   const frame = main.querySelector('iframe');
   const unbridge = bridge(frame, id);
-  const unwatch = offerUpdate(id, gui.version);
+  const unwatch = watchAppVersion(id, gui.version);
   cleanup = () => { unbridge(); unwatch(); document.title = 'Potluck'; };
   frame.srcdoc = withSdk(gui.doc, path);
 }
 
-// The open app keeps running the version it started with. Once a sync has kept a newer one on this device,
-// the top bar offers it; tapping reloads the app there (at the same place: the path stays in the address).
-function offerUpdate(id, running) {
-  let shown = false;
+// Next to a version in the top bar: a check when it's the newest, a note while a newer one downloads, and an
+// Update button once it's on this device.
+function setVersionState(kind, detail = '', onUpdate = null) {
+  const slot = topBar.querySelector('#verstate');
+  if (!slot) return;
+  slot.dataset.kind = kind || '';
+  slot.innerHTML = kind === 'current' ? `<span class="ver-ok" title="Up to date">${icon('circle-check')}<span class="sr-only">Up to date</span></span>`
+    : kind === 'pending' ? `<span class="ver-pending" title="${esc(detail)}">${icon('cloud-download')}<span class="sr-only">${esc(detail)}</span></span>`
+    : kind === 'update' ? `<button class="top-update" id="appupdate" title="${esc(detail)}" aria-label="${esc(detail)}">Update</button>` : '';
+  if (kind === 'update') slot.querySelector('button').onclick = onUpdate;
+}
+
+// The open app keeps running the version it started with. A sync that keeps a newer one on this device turns
+// the check into Update; tapping reloads the app there (at the same place: the path stays in the address).
+function watchAppVersion(id, running) {
+  let turn = 0;
   const check = async () => {
-    const kept = await store.gui(id).catch(() => null);
-    if (shown || !kept || !(kept.version > running) || location.hash.split('/')[2] !== id) return;
-    shown = true;
-    topBar.querySelector('.top-title')?.insertAdjacentHTML('afterend',
-      `<button class="top-update" id="appupdate" title="Version ${kept.version} is ready on this device" aria-label="Update to version ${kept.version}">Update</button>`);
-    topBar.querySelector('#appupdate').onclick = act(render);
+    const mine = ++turn;
+    const kept = (await store.gui(id).catch(() => null))?.version ?? running;
+    const listed = store.info?.guis?.find((g) => g.id === id)?.version ?? running;
+    if (mine !== turn || location.hash.split('/')[2] !== id) return;
+    if (kept > running) setVersionState('update', `Update to version ${kept}`, act(render));
+    else if (listed > running) setVersionState('pending', `Version ${listed} is downloading`);
+    else setVersionState('current');
   };
   check();
   return store.onStatus(() => { check(); });
+}
+
+// The site itself: a new deploy installs in the background and waits; Update switches to it (and reloads).
+function drawShellVersion() {
+  if (!topBar.querySelector('#verstate') || location.hash.replace(/^#\/?/, '') !== '') return;
+  const waiting = navigator.serviceWorker?.controller && shellReg?.waiting;
+  if (waiting) setVersionState('update', 'Update Potluck to the new version', () => shellReg.waiting?.postMessage('activate'));
+  else if (shellReg?.installing) setVersionState('pending', 'A new version of Potluck is downloading');
+  else setVersionState(BUILD === 'dev' ? '' : 'current');
 }
 
 // Put the SDK first in <head> so GUI scripts can use `db` right away.
@@ -671,6 +702,10 @@ function openStore(user) {
   caches.delete(`potluck-files-${s.uid}`); // from before downloads were a choice; this line can go in 2027
   s.ready.catch((err) => { s.failed = err; console.warn('[potluck] no device database; working online only', err); });
   s.onStatus(drawSyncStatus);
+  s.onStatus((st) => {
+    if (st.state === 'synced' && shellReg && Date.now() - shellChecked > 300_000) { shellChecked = Date.now(); shellReg.update().catch(() => {}); }
+    drawShellVersion();
+  });
   s.onProblem((message) => toast(message));
   s.onInfo((fresh) => {
     if (s !== store || !fresh?.me) return;

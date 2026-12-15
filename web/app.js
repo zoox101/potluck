@@ -226,8 +226,8 @@ function renderTop(title, g = null, version = null, versionTitle = '') {
   topBar.className = 'signed-in';
   topBar.innerHTML = `
     <button class="icon-button" id="menu" aria-label="Open menu" aria-controls="drawer">${icon('menu')}</button>
-    <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span>${version ? `<small class="top-version" title="${esc(versionTitle || `Version ${version} of this app is running on this device`)}">${/^\d+$/.test(version) ? 'v' : ''}${esc(version)}</small>` : ''}</a>
-    <span class="ver-state" id="verstate"></span>
+    <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span></a>
+    <span class="ver-state" id="verstate" data-label="${version ? `${/^\d+$/.test(version) ? 'v' : ''}${esc(version)}` : ''}" data-about="${esc(versionTitle || `Version ${version} of this app is running on this device`)}"></span>
     <button id="download" hidden></button>
     <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span></button>
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
@@ -237,6 +237,7 @@ function renderTop(title, g = null, version = null, versionTitle = '') {
   drawDownload();
   topBar.querySelector('#copylink').onclick = act(copyLink);
   hydrateTiles(topBar);
+  setVersionState(checked());
 }
 
 // Copy the current page's address; the button shows a check for a moment.
@@ -544,17 +545,26 @@ async function renderGui(id, turn, path) {
   frame.srcdoc = withSdk(gui.doc, path);
 }
 
-// Next to a version in the top bar: a check when it's the newest, a note while a newer one downloads, and an
-// Update button once it's on this device.
+// The version in the top bar, colored by what we know: green when checked and newest, gray when offline or not
+// checked yet (it may be behind), amber while a newer one downloads, and a blue pill once it's on this device,
+// which updates when tapped.
+const VERSION_STATES = {
+  current: 'Up to date', unknown: "Not checked for updates yet (offline or still syncing)", pending: '', update: '',
+};
 function setVersionState(kind, detail = '', onUpdate = null) {
   const slot = topBar.querySelector('#verstate');
-  if (!slot) return;
-  slot.dataset.kind = kind || '';
-  slot.innerHTML = kind === 'current' ? `<span class="ver-ok" title="Up to date">${icon('badge-check')}<span class="sr-only">Up to date</span></span>`
-    : kind === 'pending' ? `<span class="ver-pending" title="${esc(detail)}">${icon('cloud-download')}<span class="sr-only">${esc(detail)}</span></span>`
-    : kind === 'update' ? `<button class="top-update" id="appupdate" title="${esc(detail)}" aria-label="${esc(detail)}">Update</button>` : '';
+  if (!slot || !slot.dataset.label) return;
+  const label = slot.dataset.label, about = slot.dataset.about;
+  const note = detail || VERSION_STATES[kind] || '';
+  slot.dataset.kind = kind;
+  slot.innerHTML = kind === 'update'
+    ? `<button class="top-version ver-update" id="appupdate" title="${esc(note)}" aria-label="${esc(`${label}. ${note}`)}">${label}${icon('arrow-up')}</button>`
+    : `<small class="top-version ver-${kind}" title="${esc(`${about}. ${note}`)}">${label}<span class="sr-only">. ${esc(note)}</span></small>`;
   if (kind === 'update') slot.querySelector('button').onclick = onUpdate;
 }
+// Has this page seen a sync go through, with nothing failing since? Only then is "newest" known.
+let checkedOnline = false;
+const checked = () => checkedOnline ? 'current' : 'unknown';
 
 // The open app keeps running the version it started with. A sync that keeps a newer one on this device turns
 // the check into Update; tapping reloads the app there (at the same place: the path stays in the address).
@@ -565,9 +575,9 @@ function watchAppVersion(id, running) {
     const kept = (await store.gui(id).catch(() => null))?.version ?? running;
     const listed = store.info?.guis?.find((g) => g.id === id)?.version ?? running;
     if (mine !== turn || location.hash.split('/')[2] !== id) return;
-    if (kept > running) setVersionState('update', `Update to version ${kept}`, act(render));
+    if (kept > running) setVersionState('update', `Version ${kept} is ready: tap to update`, act(render));
     else if (listed > running) setVersionState('pending', `Version ${listed} is downloading`);
-    else setVersionState('current');
+    else setVersionState(checked());
   };
   check();
   return store.onStatus(() => { check(); });
@@ -577,9 +587,9 @@ function watchAppVersion(id, running) {
 function drawShellVersion() {
   if (!topBar.querySelector('#verstate') || location.hash.replace(/^#\/?/, '') !== '') return;
   const waiting = navigator.serviceWorker?.controller && shellReg?.waiting;
-  if (waiting) setVersionState('update', 'Update Potluck to the new version', () => shellReg.waiting?.postMessage('activate'));
+  if (waiting) setVersionState('update', 'A new version of Potluck is ready: tap to update', () => shellReg.waiting?.postMessage('activate'));
   else if (shellReg?.installing) setVersionState('pending', 'A new version of Potluck is downloading');
-  else setVersionState(BUILD === 'dev' ? '' : 'current');
+  else setVersionState(checked());
 }
 
 // Put the SDK first in <head> so GUI scripts can use `db` right away.
@@ -703,6 +713,8 @@ function openStore(user) {
   s.ready.catch((err) => { s.failed = err; console.warn('[potluck] no device database; working online only', err); });
   s.onStatus(drawSyncStatus);
   s.onStatus((st) => {
+    if (st.state === 'synced') checkedOnline = true;
+    else if (st.state === 'offline' || st.state === 'error') checkedOnline = false;
     if (st.state === 'synced' && shellReg && Date.now() - shellChecked > 300_000) { shellChecked = Date.now(); shellReg.update().catch(() => {}); }
     drawShellVersion();
   });

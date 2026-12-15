@@ -123,7 +123,11 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 ## Rules
 
 - Tables are named `owner.table`. You can only create tables under your own username, and only a table's owner changes its schema.
-- Every member can read every table and add rows to it. Each row has an owner (`owned_by`, the member who added it); only the owner can update or delete it. A table's owner can reassign rows to any member with `set_row_owner`, and can edit others' rows only by assigning them to themselves first.
+- Every member can read every table and add rows to it. Each row has an owner (`owned_by`, the member who added it); only the owner can update or delete it, unless the table is shared (below). A table's owner can reassign rows to any member with `set_row_owner`, and can edit others' rows only by assigning them to themselves first.
+- A table's owner can turn on three settings with `set_table_options` (`describe` shows them for each table):
+  - `history: true` keeps every row's earlier versions when it is edited or deleted, with who changed it and when (the newest 50 per row). `row_history` lists them and `restore_row` puts one back. Prefer editing rows in place over adding new rows to stand for new versions.
+  - `key: ['day']` (one or more columns) allows only one row per value: inserting a second row with the same value is refused. Edit the existing row instead (find it by its key).
+  - `shared: true` lets any member edit and delete any row; rows keep their owner. Turn on history with it so nothing is lost.
 - Every table gets `id`, `owned_by`, `created_at` and `updated_at` automatically; don't set them (`insert_row` accepts an `id`, which devices use for rows made offline; inserting an id that is already yours returns that row unchanged). To show who owns a row, join `app.users`: `select r.*, u.username from will.places r join app.users u on u.id = r.owned_by`.
 - To add information to someone else's table, create your own table that stores their row `id` (e.g. `kevin.votes.place_id` -> `will.places.id`) and join in `query`.
 - Any member can edit any GUI: `update_gui_code` saves a new version (every version is kept) and `update_gui_metadata` changes its metadata. Before changing someone else's GUI, `get_gui` it, start from its current `code`, and keep the change to what was asked: other people use it, and it runs with each viewer's permissions. `get_gui` shows who saved the latest code version (`saved_by`) and who last changed anything (`updated_by`). Only a GUI's owner (its creator) can `delete_gui` it. `fork_gui` makes your own copy if you want one.
@@ -143,6 +147,9 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 | `update_row` | `table_name`, `id`, `data` | the updated row |
 | `delete_row` | `table_name`, `id` | the deleted row |
 | `set_row_owner` | `table_name`, `ids` (array), `username` (table owner only) | number of rows reassigned |
+| `set_table_options` | `table_name`, any of `history` (boolean), `key` (array of columns; `[]` removes it), `shared` (boolean) (table owner only) | `{table, history, key, shared}` |
+| `row_history` | `table_name`, `id`, `max_versions?` (default 50) | `[{version, op, changed_by, changed_at, row}]`, newest first: the row before each edit (`op: 'update'`) or delete |
+| `restore_row` | `table_name`, `version` (from `row_history`) | the row, edited back (or added back with its old id if it was deleted) |
 | `query` | `sql` (one read-only `SELECT`; use `owner.table` names) | array of rows |
 | `sync_pull` | `since` (a change number, 0 for all), `max_changes?` | `{seq, more, changes: [{t, id, row}], users}`: rows changed since then (`row` is null once deleted); used by the site to sync devices |
 | `sync_table` | `table_name`, `ids?` | `{seq, rows}`: every row of the table, or just those ids |

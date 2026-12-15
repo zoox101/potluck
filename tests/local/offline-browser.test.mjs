@@ -265,6 +265,21 @@ test('other people\'s rows cannot be changed, even offline', async () => {
   await assert.rejects(appFrame().evaluate((rid) => db.update('alex.notes', rid, { text: 'mine now' }), id), /not yours/);
 });
 
+test('in a table shared for editing, other people\'s rows can be changed, offline too', async () => {
+  await db.call('set_table_options', { table_name: 'alex.notes', shared: true, history: true }, { user: alex });
+  await syncNow(); // the device learns the table's settings
+  const [{ id }] = await appFrame().evaluate(() => db.query("select id from alex.notes where text = 'from sam'"));
+  const row = await appFrame().evaluate((rid) => db.update('alex.notes', rid, { text: 'edited by alex' }), id);
+  assert.equal(row.text, 'edited by alex');
+  await syncNow();
+  assert.equal(await syncState(), 'ok');
+  assert.ok((await serverNotes()).includes('edited by alex'));
+  const [v] = await db.call('row_history', { table_name: 'alex.notes', id }, { user: alex });
+  assert.equal(v.row.text, 'from sam');
+  await db.call('set_table_options', { table_name: 'alex.notes', shared: false }, { user: alex });
+  await syncNow();
+});
+
 test('a table changed on the server is rebuilt on the device', async () => {
   await db.call('add_column', { table_name: 'alex.notes', column_spec: { name: 'stars', type: 'integer' } }, { user: alex });
   await db.pool.query(`update alex.notes set stars = 5 where text = 'first'`);

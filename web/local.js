@@ -158,8 +158,10 @@ export class Store {
     return out;
   }
 
+  // A row this member may change: their own, or any row of a table its owner shared for editing.
   async #ownRow(tx, table, id) {
-    const { rows } = await tx.query(`select to_jsonb(t) as r from ${fq(table)} t where t.id = $1 and t.owned_by = $2`, [id, this.uid]);
+    const shared = !!this.info?.tables?.find((t) => t.table === table)?.shared;
+    const { rows } = await tx.query(`select to_jsonb(t) as r from ${fq(table)} t where t.id = $1 and ($3 or t.owned_by = $2)`, [id, this.uid, shared]);
     if (!rows.length) throw new Error(`Row ${id} of ${table} not found, or not yours`);
     return rows[0].r;
   }

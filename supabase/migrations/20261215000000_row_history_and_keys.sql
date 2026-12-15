@@ -5,6 +5,8 @@
 --    row are kept.
 --  * key: columns whose values identify a row, so the table holds at most one row per value (one plan per
 --    day, say). It's a unique index, so the database refuses a second row whatever writes it.
+--  * shared: any member can edit and delete any row, not only their own (rows keep their owner). Meant to go
+--    with history, so nothing anyone changes is lost.
 -- describe() shows each table's settings. Nothing changes for a table until its owner turns these on.
 
 create table app.row_history (
@@ -39,7 +41,7 @@ create function app.key_index(fq text) returns text language sql immutable set s
   select left('potluck_key_' || split_part(replace(fq, '"', ''), '.', 2), 63)
 $$;
 
--- {history, key} for one table (key is null when it has none).
+-- {history, key, shared} for one table (key is null when it has none).
 create function app.table_options(fq text) returns jsonb language sql stable security definer set search_path = '' as $$
   select jsonb_build_object(
     'history', exists (select 1 from pg_trigger where tgrelid = fq::regclass and tgname = 'history' and not tgisinternal),
@@ -48,10 +50,12 @@ create function app.table_options(fq text) returns jsonb language sql stable sec
             join pg_class ic on ic.oid = i.indexrelid
             cross join lateral unnest(i.indkey) with ordinality k(attnum, ord)
             join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-            where i.indrelid = fq::regclass and ic.relname = app.key_index(fq)))
+            where i.indrelid = fq::regclass and ic.relname = app.key_index(fq)),
+    'shared', exists (select 1 from pg_policy where polrelid = fq::regclass and polname = 'edit_shared'))
 $$;
 
-create function public.set_table_options(table_name text, history boolean default null, key text[] default null) returns jsonb
+create function public.set_table_options(table_name text, history boolean default null, key text[] default null,
+                                         shared boolean default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare fq text := app.resolve(table_name); idx text := app.key_index(fq); col text; dupes bigint; cols text;
         sname text := split_part(table_name, '.', 1); tname text := split_part(table_name, '.', 2);
@@ -64,6 +68,17 @@ begin
     execute format('create trigger history after update or delete on %s for each row execute function app.keep_history()', fq);
   elsif history is false then
     execute format('drop trigger if exists history on %s', fq);
+  end if;
+  if shared is not null then
+    execute format('drop policy if exists edit on %1$s; drop policy if exists remove on %1$s; '
+                   'drop policy if exists edit_shared on %1$s; drop policy if exists remove_shared on %1$s', fq);
+    if shared then
+      execute format('create policy edit_shared on %s for update to anon, authenticated using ((select app.is_member())) with check ((select app.is_member()))', fq);
+      execute format('create policy remove_shared on %s for delete to anon, authenticated using ((select app.is_member()))', fq);
+    else  -- as app.secure_table makes them
+      execute format('create policy edit on %s for update to anon, authenticated using (owned_by = (select app.uid())) with check (owned_by = (select app.uid()))', fq);
+      execute format('create policy remove on %s for delete to anon, authenticated using (owned_by = (select app.uid()))', fq);
+    end if;
   end if;
   if key is not null then
     if cardinality(key) = 0 then
@@ -108,19 +123,20 @@ begin
 end $$;
 
 -- Puts an earlier version back: the row is edited back to it, or added again if it was deleted (with its old
--- id). Only the row's owner can, as with any edit. Returns the row as it now is.
+-- id). Whoever could edit the row can: its owner, or any member in a shared table. Returns the row as it now is.
 create function public.restore_row(table_name text, version bigint) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare fq text := app.resolve(table_name); tbl text := replace(fq, '"', ''); h record; cur jsonb; data jsonb; cols text; r jsonb;
+        anyone boolean := (app.table_options(fq)->>'shared')::boolean;
 begin
   perform app.require_user();
   select * into h from app.row_history x where x.version = restore_row.version and x.table_name = tbl;
   if h is null then raise exception 'No version % of a row in %', version, table_name; end if;
-  if (h.row->>'owned_by')::uuid is distinct from app.uid() then
+  if not anyone and (h.row->>'owned_by')::uuid is distinct from app.uid() then
     raise exception 'Only the row''s owner can restore it';
   end if;
   execute format('select to_jsonb(t) from %s t where t.id = $1', fq) using h.row_id into cur;
-  if cur is not null and (cur->>'owned_by')::uuid is distinct from app.uid() then
+  if not anyone and cur is not null and (cur->>'owned_by')::uuid is distinct from app.uid() then
     raise exception 'Only the row''s owner can restore it';
   end if;
   -- Columns the table still has (some may have been dropped since).

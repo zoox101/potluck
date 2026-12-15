@@ -45,7 +45,7 @@ test('a key is refused while rows share it, and names the problem', async () => 
 
 test('with history on, edits and deletes keep the earlier versions', async () => {
   const opts = await as(alex)('set_table_options', { table_name: 'alex.plans', history: true });
-  assert.deepEqual(opts, { table: 'alex.plans', history: true, key: null });
+  assert.deepEqual(opts, { table: 'alex.plans', history: true, key: null, shared: false });
   const [first, second] = await plans();
   await as(alex)('update_row', { table_name: 'alex.plans', id: second.id, data: { title: 'second, edited' } });
   await as(alex)('delete_row', { table_name: 'alex.plans', id: first.id });
@@ -123,4 +123,31 @@ test('turning history off stops new versions; dropping the table clears its hist
   await as(alex)('drop_table', { table_name: 'alex.plans' });
   const [{ count }] = (await db.pool.query(`select count(*)::int as count from app.row_history where table_name = 'alex.plans'`)).rows;
   assert.equal(count, 0);
+});
+
+test('a shared table lets any member edit, delete and restore any row, with history of who did it', async () => {
+  await as(alex)('create_table', { name: 'trip', columns: [{ name: 'day', type: 'date' }, { name: 'title', type: 'text' }] });
+  const row = await as(alex)('insert_row', { table_name: 'alex.trip', data: { day: '2026-12-16', title: 'alex plan' } });
+  await assert.rejects(as(sam)('update_row', { table_name: 'alex.trip', id: row.id, data: { title: 'sam plan' } }), /not yours/);
+  await assert.rejects(as(sam)('set_table_options', { table_name: 'alex.trip', shared: true }), /Only alex/);
+  const opts = await as(alex)('set_table_options', { table_name: 'alex.trip', shared: true, history: true, key: ['day'] });
+  assert.deepEqual(opts, { table: 'alex.trip', history: true, key: ['day'], shared: true });
+  const edited = await as(sam)('update_row', { table_name: 'alex.trip', id: row.id, data: { title: 'sam plan' } });
+  assert.equal(edited.title, 'sam plan');
+  assert.equal(edited.owned_by, alex.id, 'the row keeps its owner');
+  const [v] = await as(alex)('row_history', { table_name: 'alex.trip', id: row.id });
+  assert.deepEqual([v.changed_by, v.row.title], ['sam', 'alex plan']);
+  // Sam can't take the row over, and can't slip a second row in for the same day.
+  await assert.rejects(as(sam)('update_row', { table_name: 'alex.trip', id: row.id, data: { owned_by: sam.id } }), /set automatically/);
+  await assert.rejects(as(sam)('insert_row', { table_name: 'alex.trip', data: { day: '2026-12-16', title: 'dupe' } }), /duplicate key|unique/);
+  const back = await as(sam)('restore_row', { table_name: 'alex.trip', version: v.version });
+  assert.equal(back.title, 'alex plan');
+  await as(sam)('delete_row', { table_name: 'alex.trip', id: row.id });
+  const [gone] = await as(alex)('row_history', { table_name: 'alex.trip', id: row.id });
+  assert.deepEqual([gone.op, gone.changed_by], ['delete', 'sam']);
+  assert.equal((await as(alex)('restore_row', { table_name: 'alex.trip', version: gone.version })).title, 'alex plan');
+  // Turned off, rows are their owners' again.
+  await as(alex)('set_table_options', { table_name: 'alex.trip', shared: false });
+  await assert.rejects(as(sam)('update_row', { table_name: 'alex.trip', id: row.id, data: { title: 'again' } }), /not yours/);
+  assert.equal((await as(alex)('update_row', { table_name: 'alex.trip', id: row.id, data: { title: 'mine' } })).title, 'mine');
 });

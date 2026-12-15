@@ -550,7 +550,7 @@ function setVersionState(kind, detail = '', onUpdate = null) {
   const slot = topBar.querySelector('#verstate');
   if (!slot) return;
   slot.dataset.kind = kind || '';
-  slot.innerHTML = kind === 'current' ? `<span class="ver-ok" title="Up to date">${icon('circle-check')}<span class="sr-only">Up to date</span></span>`
+  slot.innerHTML = kind === 'current' ? `<span class="ver-ok" title="Up to date">${icon('badge-check')}<span class="sr-only">Up to date</span></span>`
     : kind === 'pending' ? `<span class="ver-pending" title="${esc(detail)}">${icon('cloud-download')}<span class="sr-only">${esc(detail)}</span></span>`
     : kind === 'update' ? `<button class="top-update" id="appupdate" title="${esc(detail)}" aria-label="${esc(detail)}">Update</button>` : '';
   if (kind === 'update') slot.querySelector('button').onclick = onUpdate;

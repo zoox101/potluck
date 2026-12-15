@@ -13,19 +13,19 @@ body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); 
 /* ---------- top bar ---------- */
 #top { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between; gap: 10px;
        min-height: 44px; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-#top.signed-in { justify-content: flex-start; min-height: 52px; padding: 6px 12px; }
+#top.signed-in { justify-content: flex-start; gap: 2px; min-height: 52px; padding: 6px 12px; }
 .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); text-decoration: none; }
 .brand-mark { width: 26px; height: 26px; flex: none; }
-.top-title { flex: 1; min-width: 0; color: var(--text); text-decoration: none; font-weight: 600; font-size: 16px;
+.top-title { flex: 0 1 auto; min-width: 0; margin: 0 4px; color: var(--text); text-decoration: none; font-weight: 600; font-size: 16px;
              display: flex; align-items: center; gap: 10px; }
 .top-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-version { flex: none; margin-left: -4px; color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.ver-state { display: inline-flex; align-items: center; flex: none; }
-.ver-state:empty { display: none; }
+.ver-state { display: inline-flex; align-items: center; flex: none; margin-right: auto; }
+.ver-state:empty { width: 0; }
 .ver-ok, .ver-pending { display: inline-flex; color: var(--muted); }
 .ver-ok { color: #2e9d6a; }
 .ver-ok .ico, .ver-pending .ico { width: 16px; height: 16px; }
-.top-title + .ver-state { margin-left: -6px; }
+.top-title + .ver-state { margin-left: -1px; }
 .top-update { flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--accent); color: #fff;
               font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .top-update:hover { filter: brightness(1.08); }

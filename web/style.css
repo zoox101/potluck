@@ -138,15 +138,17 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .sync-status .count { position: absolute; top: 4px; right: 2px; min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; line-height: 16px;
                       font-weight: 600; background: #e0a021; color: #fff; }
 .sync-status .count:empty, .feedback .count:empty { display: none; }
-/* An app's offline download, marked on the cloud's lower right: offered, in progress, or on this device. */
-.sync-status .dl { position: absolute; right: 3px; bottom: 4px; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%;
-                   background: var(--panel); color: var(--muted); }
+/* An app's offline download: a small solid badge on the cloud's lower right. Blue arrow: offered; amber: paused;
+   a ring while it downloads; green arrow-to-line: on this device. */
+.sync-status[data-tone="idle"] svg { opacity: .55; }
+.sync-status .dl { position: absolute; right: 5px; bottom: 7px; display: grid; place-items: center; width: 12px; height: 12px; border-radius: 50%;
+                   background: var(--accent); color: #fff; box-shadow: 0 0 0 2px var(--panel); }
 .sync-status .dl:empty { display: none; }
-.sync-status .dl .ico { width: 13px; height: 13px; }
-.sync-status[data-download="off"] .dl, .sync-status[data-download="stopped"] .dl { color: var(--accent); }
-.sync-status[data-download="stopped"] .dl { color: #b97d0b; }
-.sync-status[data-download="saved"] .dl { color: #2e9d6a; }
-.sync-status .ring { width: 13px; height: 13px; border-radius: 50%; background: conic-gradient(var(--accent) var(--p), var(--line) 0);
+.sync-status .dl .ico { width: 9px; height: 9px; }
+.sync-status[data-download="stopped"] .dl { background: #c27c0e; }
+.sync-status[data-download="saved"] .dl { background: #2e9d6a; }
+.sync-status[data-download="busy"] .dl { background: var(--panel); }
+.sync-status .ring { width: 12px; height: 12px; border-radius: 50%; background: conic-gradient(var(--accent) var(--p), var(--line) 0);
                      -webkit-mask: radial-gradient(closest-side, #0000 55%, #000 60%); mask: radial-gradient(closest-side, #0000 55%, #000 60%); }
 .offline-use { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
 .offline-use[data-state="saved"] strong { color: #2e9d6a; }

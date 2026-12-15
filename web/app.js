@@ -765,7 +765,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 // Sync icons (Lucide clouds), built in so they show with no connection.
 const CLOUDS = {
   idle: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
-  ok: '<path d="m17 15-5.5 5.5L9 18"/><path d="M5.516 16.07A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 3.501 7.327"/>',
+  ok: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>', // up to date is the usual state: a plain cloud
   pending: '<path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/>',
   off: '<path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/><path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07"/>',
   error: '<path d="M12 12v4"/><path d="M12 20h.01"/><path d="M17 18h.5a1 1 0 0 0 0-9h-1.79A7 7 0 1 0 7 17.708"/>',
@@ -1141,7 +1141,7 @@ function drawDownload() {
   if (!x) { delete button.dataset.download; if (mark) mark.innerHTML = ''; }
   else {
     button.dataset.download = x.state;
-    if (mark) mark.innerHTML = x.state === 'busy' ? `<span class="ring" style="--p:${x.percent}%"></span>` : icon(x.state === 'saved' ? 'circle-check' : 'circle-arrow-down');
+    if (mark) mark.innerHTML = x.state === 'busy' ? `<span class="ring" style="--p:${x.percent}%"></span>` : icon(x.state === 'saved' ? 'arrow-down-to-line' : 'arrow-down');
   }
   if (store) {
     const sync = syncSummary(store.status);

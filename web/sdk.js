@@ -47,12 +47,16 @@ export const SDK = `<script>
     links.set(path, { url, until: Date.now() + 60e3 });
     return url;
   };
-  // <a href="#/gui/<id>/<path>"> opens another app; the shell does it, since the sandbox can't.
+  // <a href="#/gui/<id>/<path>"> opens another app. The tap changes the site's address itself, so the browser
+  // counts the new entry as the person's own and its back button or swipe returns here (Safari skips entries a
+  // page adds without a tap). The message tells the shell it was a link; where the tap can't change the
+  // address, the shell opens the app instead.
   addEventListener('click', (e) => {
     const hash = e.target.closest?.('a[href^="#/gui/"]')?.getAttribute('href');
     if (!hash || e.defaultPrevented) return;
     e.preventDefault();
     parent.postMessage({ type: 'open', hash }, '*');
+    if (window.__potluckShell) try { window.open(window.__potluckShell + hash, '_top'); } catch {}
   });
   window.db = {
     call,

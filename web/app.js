@@ -228,19 +228,21 @@ function renderTop(title, g = null, version = null, versionTitle = '') {
     <button class="icon-button" id="menu" aria-label="Open menu" aria-controls="drawer">${icon('menu')}</button>
     <a href="#/" class="top-title">${g ? tile(g, 'sm') : '<img src="icons/icon-192.png" class="brand-mark" alt="">'}<span>${esc(title)}</span></a>
     <span class="ver-state" id="verstate" data-label="${version ? `${/^\d+$/.test(version) ? 'v' : ''}${esc(version)}` : ''}" data-about="${esc(versionTitle || `Version ${version} of this app is running on this device`)}"></span>
-    <button id="download" hidden></button>
-    <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span></button>
+    <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span><span class="dl" aria-hidden="true"></span></button>
+    ${g ? `<button class="icon-button feedback" id="feedback" aria-controls="feedbackpanel" aria-label="Feedback on this app" title="Feedback on this app">${icon('message-square-plus')}<span class="count"></span></button>` : ''}
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
   topBar.querySelector('#menu').onclick = openDrawer;
   topBar.querySelector('#syncstatus').onclick = toggleSyncPanel;
   drawSyncStatus();
   drawDownload();
   topBar.querySelector('#copylink').onclick = act(copyLink);
+  const fb = topBar.querySelector('#feedback');
+  if (fb) { fb.onclick = toggleFeedbackPanel; drawFeedback(); }
   hydrateTiles(topBar);
   setVersionState(checked());
 }
 
-// Copy the current page's address; the button shows a check for a moment.
+// Copy the current page's address; the button shows a check and a message says so.
 async function copyLink(e) {
   const button = e.currentTarget;
   try {
@@ -251,6 +253,7 @@ async function copyLink(e) {
   }
   button.innerHTML = icon('check');
   button.title = 'Copied';
+  toast('Link copied', 2000);
   setTimeout(() => { button.innerHTML = icon('link'); button.title = 'Copy link'; }, 1500);
 }
 
@@ -537,11 +540,12 @@ async function renderGui(id, turn, path) {
   renderTop(meta.name, meta, String(gui.version));
   document.title = `${meta.name} · Potluck`;
   main.className = 'full';
-  main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${esc(meta.name)}"></iframe>`;
+  main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation" title="${esc(meta.name)}"></iframe>`;
   const frame = main.querySelector('iframe');
   const unbridge = bridge(frame, id);
   const unwatch = watchAppVersion(id, gui.version);
-  cleanup = () => { unbridge(); unwatch(); document.title = 'Potluck'; };
+  const unfeedback = watchFeedback(id, gui.version);
+  cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
   frame.srcdoc = withSdk(gui.doc, path);
 }
 
@@ -595,9 +599,37 @@ function drawShellVersion() {
 // Put the SDK first in <head> so GUI scripts can use `db` right away.
 function withSdk(code, path) {
   try { path = decodeURIComponent(path); } catch {}
-  const sdk = `${SDK}<script>db.path = ${JSON.stringify(path).replace(/</g, '\\u003c')};</script>`;
+  const shell = location.href.split('#')[0];
+  const sdk = `${SDK}<script>db.path = ${JSON.stringify(path).replace(/</g, '\\u003c')}; window.__potluckShell = ${JSON.stringify(shell).replace(/</g, '\\u003c')};</script>`;
   return /<head[^>]*>/i.test(code) ? code.replace(/<head[^>]*>/i, (m) => m + sdk) : sdk + code;
 }
+
+// Links between apps. The tap in the app changes the address itself (see sdk.js), so the new history entry is the
+// person's own and Safari's back swipe returns to the app that linked; this marks that entry as reached by a
+// link, for db.back. If the address hasn't changed shortly after (the browser didn't let the app change it),
+// the shell opens the app itself.
+let linkTo = null, linkTimer = 0;
+const asHash = (hash) => new URL(hash, location.href).hash;
+function followLink(hash) {
+  const to = asHash(hash);
+  clearTimeout(linkTimer);
+  linkTo = null;
+  if (location.hash === to) { history.replaceState({ ...history.state, linked: true }, '', location.href); return; }
+  linkTo = to;
+  linkTimer = setTimeout(() => {
+    if (linkTo !== to) return;
+    linkTo = null;
+    if (location.hash === to) return;
+    history.pushState({ linked: true }, '', to);
+    act(render)();
+  }, 600);
+}
+addEventListener('hashchange', () => {
+  if (!linkTo || location.hash !== linkTo) return;
+  clearTimeout(linkTimer);
+  linkTo = null;
+  history.replaceState({ ...history.state, linked: true }, '', location.href);
+});
 
 // Relay a GUI's db calls to the device copy, and its subscriptions to the device copy's change events.
 function bridge(frame, id) {
@@ -615,12 +647,7 @@ function bridge(frame, id) {
         send({ type: 'reply', id: m.id, error: err.message });
       }
     }
-    // Links between apps: the sandbox can't change the address itself.
-    if (m.type === 'open' && /^#\/gui\/[\w-]+(\/|$)/.test(m.hash)) {
-      if (m.hash === location.hash) return;
-      history.pushState({ linked: true }, '', m.hash);
-      act(render)();
-    }
+    if (m.type === 'open' && /^#\/gui\/[\w-]+(\/|$)/.test(m.hash)) followLink(m.hash);
     if (m.type === 'path') history.replaceState(history.state, '', `${location.hash.split('/').slice(0, 3).join('/')}${m.path ? `/${encodeURIComponent(m.path)}` : ''}`);
     if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');
     if (m.type === 'geo-watch') watchLocation(m.sub, !!m.precise);
@@ -760,9 +787,7 @@ function drawSyncStatus() {
   if (tone !== 'syncing') button.querySelector('svg').innerHTML = CLOUDS[tone];
   button.dataset.tone = tone;
   button.querySelector('.count').textContent = st.pending ? String(st.pending) : '';
-  button.title = syncSummary(st);
-  button.setAttribute('aria-label', `Sync status: ${syncSummary(st)}`);
-  if (!document.getElementById('syncpanel')?.hidden) drawSyncPanel();
+  drawDownload(); // also sets the button's label and redraws the panel if it's open
 }
 
 const ago = (t) => {
@@ -789,7 +814,9 @@ function drawSyncPanel() {
     <span class="muted">${esc(what)}</span>
     <span class="muted">Last synced ${esc(ago(st.lastSync))}${st.pending ? ` · ${st.pending} change${st.pending === 1 ? '' : 's'} waiting` : ''}</span>
     ${st.problems.length ? `<div class="problems">${st.problems.map((p) => `<p class="error">${esc(p.message)} <span class="muted">${esc(ago(p.at))}</span></p>`).join('')}</div>` : ''}
-    <div class="row"><button id="syncnow" ${st.state === 'syncing' ? 'disabled' : ''}>Sync now</button></div>`;
+    <div class="row"><button id="syncnow" ${st.state === 'syncing' ? 'disabled' : ''}>Sync now</button></div>
+    ${downloadSection()}`;
+  wireDownloadSection(panel);
   panel.querySelector('#syncnow').onclick = async () => {
     const n = String(Number(panel.dataset.asked ?? 0) + 1);
     panel.dataset.asked = n;
@@ -811,11 +838,12 @@ function toggleSyncPanel(e) {
 }
 function closeSyncPanel() { const p = document.getElementById('syncpanel'); if (p) p.hidden = true; }
 addEventListener('click', (e) => { if (!e.target.closest('#syncpanel, #syncstatus')) closeSyncPanel(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeSyncPanel(); closeFeedbackPanel(); } });
 
-function toast(message) {
+function toast(message, ms = 8000) {
   const box = Object.assign(document.createElement('div'), { className: 'toast', role: 'status', textContent: message });
   document.body.append(box);
-  setTimeout(() => box.remove(), 8000);
+  setTimeout(() => box.remove(), ms);
   box.onclick = () => box.remove();
 }
 
@@ -903,6 +931,96 @@ const FILE_METHODS = {
     return full;
   },
 };
+
+// ---------- feedback ----------
+
+// Anyone can leave a note on an app: something to fix or add. Notes are rows in a shared table, so they sync like
+// any other data and can be written offline; agents read them there, fix the app and tick them off (see llms.txt).
+const FEEDBACK = 'will.feedback';
+let feedback = { id: null, version: null, rows: [], ready: false };
+function watchFeedback(id, version) {
+  feedback = { id, version, rows: [], ready: false };
+  const s = store;
+  if (!s || !/^[\w-]+$/.test(id)) return () => {};
+  const load = async () => {
+    try {
+      const rows = await handle(s, 'query', { sql: `select f.id, f.note, f.path, f.version, f.done, f.created_at, f.updated_at, u.username
+        from ${FEEDBACK} f left join app.users u on u.id = f.owned_by where f.gui_id = '${id}' order by f.id desc` });
+      if (feedback.id !== id) return;
+      feedback.rows = rows;
+      feedback.ready = true;
+    } catch (err) {
+      if (feedback.id !== id) return;
+      feedback.ready = false; // no feedback table on this device yet
+    }
+    drawFeedback();
+  };
+  load();
+  const unsub = s.failed ? () => {} : s.subscribe(FEEDBACK, load);
+  return () => { unsub(); if (feedback.id === id) feedback = { id: null, version: null, rows: [], ready: false }; closeFeedbackPanel(); };
+}
+function drawFeedback() {
+  const button = topBar.querySelector('#feedback');
+  if (!button) return;
+  const open = feedback.rows.filter((r) => !r.done).length;
+  button.hidden = !feedback.ready;
+  button.querySelector('.count').textContent = open ? String(open) : '';
+  const label = open ? `Feedback on this app: ${open} open` : 'Feedback on this app';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  if (!document.getElementById('feedbackpanel')?.hidden) drawFeedbackPanel();
+}
+function toggleFeedbackPanel(e) {
+  e.stopPropagation();
+  let panel = document.getElementById('feedbackpanel');
+  if (!panel) {
+    panel = Object.assign(document.createElement('div'), { id: 'feedbackpanel', className: 'sync-panel feedback-panel card', hidden: true });
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Feedback on this app');
+    document.body.append(panel);
+  }
+  closeSyncPanel();
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) { drawFeedbackPanel(true); panel.querySelector('#fbnote')?.focus(); }
+}
+function closeFeedbackPanel() { const p = document.getElementById('feedbackpanel'); if (p) p.hidden = true; }
+addEventListener('click', (e) => { if (!e.target.closest('#feedbackpanel, #feedback')) closeFeedbackPanel(); });
+function drawFeedbackPanel(fresh = false) {
+  const panel = document.getElementById('feedbackpanel');
+  if (!panel) return;
+  const draft = fresh ? '' : panel.querySelector('#fbnote')?.value ?? '';
+  const showDone = panel.querySelector('details')?.open ?? false;
+  const name = info?.guis.find((g) => g.id === feedback.id)?.name ?? 'this app';
+  const open = feedback.rows.filter((r) => !r.done), done = feedback.rows.filter((r) => r.done);
+  const item = (r) => `<li${r.done ? ' class="done"' : ''}><label><input type="checkbox" data-fbdone="${esc(r.id)}"${r.done ? ' checked' : ''}>
+      <span class="fb-note">${esc(r.note)}</span></label>
+      <small class="muted">${esc(r.username ?? 'someone')} · ${esc(ago(Date.parse(r.created_at)))}${r.version ? ` · v${esc(r.version)}` : ''}${r.path ? ` · ${esc(decodeSafe(r.path))}` : ''}</small></li>`;
+  panel.innerHTML = `
+    <strong>Feedback on ${esc(name)}</strong>
+    <span class="muted">Something to fix or add? Notes stay with the app until someone ticks them off.</span>
+    <textarea id="fbnote" rows="3" placeholder="What should change?" aria-label="Your feedback"></textarea>
+    <div class="row"><button class="primary" id="fbsend" disabled>Add</button></div>
+    ${open.length ? `<ul class="fb-list">${open.map(item).join('')}</ul>` : '<span class="muted">No open notes.</span>'}
+    ${done.length ? `<details${showDone ? ' open' : ''}><summary class="muted">${done.length} done</summary><ul class="fb-list">${done.map(item).join('')}</ul></details>` : ''}`;
+  const note = panel.querySelector('#fbnote'), send = panel.querySelector('#fbsend');
+  note.value = draft;
+  send.disabled = !draft.trim();
+  note.oninput = () => { send.disabled = !note.value.trim(); };
+  note.onkeydown = (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send.click(); };
+  send.onclick = act(async () => {
+    const text = note.value.trim();
+    if (!text || !feedback.id) return;
+    const path = location.hash.split('/').slice(3).join('/');
+    send.disabled = true;
+    note.value = '';
+    await handle(store, 'insert_row', { table_name: FEEDBACK, data: { gui_id: feedback.id, note: text, path: path || null, version: Number(feedback.version) || null, done: false } });
+    toast('Thanks! Your note was added', 2000);
+  });
+  panel.querySelectorAll('[data-fbdone]').forEach((box) => (box.onchange = act(async () => {
+    await handle(store, 'update_row', { table_name: FEEDBACK, id: box.dataset.fbdone, data: { done: box.checked } });
+  })));
+}
+const decodeSafe = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
 
 // ---------- downloads ----------
 
@@ -997,27 +1115,76 @@ async function removeDownload(d) {
   await deleteFiles(paths);
 }
 
-// The top bar's button: size to download, progress, or a check. Stopped partway, tapping resumes.
-function drawDownload() {
-  const button = topBar.querySelector('#download');
+// An app's download lives with sync: the cloud in the top bar gets a small mark (an arrow while it's offered, a
+// ring while it downloads, a check once it's on this device), and its panel has the button. Removing it is a
+// separate, quieter link there, so a tap on the check never offers to delete it.
+function currentDownload() {
   const [, route, id] = location.hash.split('/');
   const d = route === 'gui' && store && downloads.get(id);
-  if (!button || !d || !d.paths.length) { if (button) button.hidden = true; return; }
+  if (!d || !d.paths.length) return null;
   const size = `${Math.max(1, Math.round(d.bytes / 1e6))} MB`;
   const percent = Math.floor(100 * d.done / d.paths.length);
   const state = !chosen(id) ? 'off' : d.run && !isSaved(d) ? 'busy' : isSaved(d) ? 'saved' : 'stopped';
-  const label = { off: `Download for offline use, ${size}`, busy: `Downloading, ${percent}%`, saved: `Downloaded, ${size}`, stopped: `Resume download, ${percent}%` }[state];
-  button.hidden = false;
-  button.className = 'icon-button download';
-  button.dataset.state = state;
-  button.title = label;
-  button.setAttribute('aria-label', label);
-  button.innerHTML = state === 'busy' ? `<span class="ring" style="--p:${percent}%"></span>${percent}%`
-    : state === 'saved' ? icon('circle-check') : `${icon('download')}${state === 'off' ? size : `${percent}%`}`;
-  button.onclick = act(() => {
-    if (state === 'off' || state === 'stopped') return startDownload(d);
-    if (confirm(state === 'busy' ? 'Stop and remove this download?' : `Remove this download (${size}) from this device?`)) return removeDownload(d);
+  return { d, id, size, percent, state };
+}
+const DOWNLOAD_LABELS = {
+  off: (x) => `Not downloaded for offline use (${x.size})`,
+  busy: (x) => `Downloading for offline use, ${x.percent}%`,
+  saved: (x) => `Downloaded for offline use (${x.size})`,
+  stopped: (x) => `Download paused at ${x.percent}%`,
+};
+function drawDownload() {
+  const button = topBar.querySelector('#syncstatus');
+  if (!button) return;
+  const x = currentDownload();
+  const mark = button.querySelector('.dl');
+  if (!x) { delete button.dataset.download; if (mark) mark.innerHTML = ''; }
+  else {
+    button.dataset.download = x.state;
+    if (mark) mark.innerHTML = x.state === 'busy' ? `<span class="ring" style="--p:${x.percent}%"></span>` : icon(x.state === 'saved' ? 'circle-check' : 'circle-arrow-down');
+  }
+  if (store) {
+    const sync = syncSummary(store.status);
+    const label = x ? `${sync}. ${DOWNLOAD_LABELS[x.state](x)}` : sync;
+    button.title = label;
+    button.setAttribute('aria-label', `Sync status: ${label}`);
+  }
+  if (!document.getElementById('syncpanel')?.hidden) drawSyncPanel();
+}
+function downloadSection() {
+  const x = currentDownload();
+  if (!x) return '';
+  const what = {
+    off: `This app has ${x.size} of files (maps, photos and the like). Download them to use it fully offline.`,
+    busy: 'Keeps going while the app is open.',
+    saved: 'Everything this app needs is on this device, so it works fully offline.',
+    stopped: 'Stopped before it finished. It picks up where it left off.',
+  }[x.state];
+  const button = {
+    off: `${icon('download')}Download (${x.size})`, busy: 'Stop', stopped: `${icon('download')}Resume`, saved: '',
+  }[x.state];
+  return `<div class="offline-use" data-state="${x.state}">
+    <strong>${esc(DOWNLOAD_LABELS[x.state](x))}</strong>
+    ${x.state === 'busy' ? `<span class="bar"><span style="width:${x.percent}%"></span></span>` : ''}
+    <span class="muted">${esc(what)}</span>
+    <div class="row">${button ? `<button id="download" data-state="${x.state}"${x.state === 'off' ? ' class="primary"' : ''}>${button}</button>` : ''}
+      ${x.state === 'saved' || x.state === 'stopped' ? `<button class="link-button" id="removedownload">Remove from this device</button>` : ''}</div>
+  </div>`;
+}
+function wireDownloadSection(panel) {
+  const x = currentDownload();
+  if (!x) return;
+  const go = panel.querySelector('#download');
+  if (go) go.onclick = act(() => (x.state === 'busy' ? stopDownload(x.d) : startDownload(x.d)));
+  const remove = panel.querySelector('#removedownload');
+  if (remove) remove.onclick = act(() => {
+    if (confirm(`Remove this app's downloaded files (${x.size}) from this device? It will need a connection for them again.`)) return removeDownload(x.d);
   });
+}
+// Stopping keeps what's downloaded; it resumes when asked (or the next time the app opens).
+function stopDownload(d) {
+  d.run = null;
+  drawDownload();
 }
 addEventListener('online', () => { for (const d of downloads.values()) if (store && chosen(d.id) && !d.run && !isSaved(d)) startDownload(d); });
 

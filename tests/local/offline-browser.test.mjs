@@ -145,7 +145,46 @@ test('links between apps: open at a path, and back returns to the same place, al
     await at('Target', 'at:Taipei_101 </script>');
     await appFrame().click('#b');
     await at('Source', 'at:stop/7 é');
+    // The browser's back button (not a page's history.back()) returns too, and the link added one entry.
+    const length = await page.evaluate(() => history.length);
+    await appFrame().click('a');
+    await at('Target', 'at:Taipei_101 </script>');
+    assert.equal(await page.evaluate(() => history.state?.linked), true, 'marked as reached by a link');
+    await page.goBack();
+    await at('Source', 'at:stop/7 é');
+    assert.equal(await page.evaluate(() => history.length), length, 'one entry per link (it replaces the one back left ahead)');
   } finally { await context.setOffline(false); }
+});
+
+test('feedback: notes on an app, written offline, ticked off by anyone', async () => {
+  const will = await db.addMember('will');
+  await db.call('create_table', { name: 'feedback', columns: [{ name: 'gui_id', type: 'text', required: true }, { name: 'note', type: 'text', required: true },
+    { name: 'path', type: 'text' }, { name: 'version', type: 'integer' }, { name: 'done', type: 'boolean' }] }, { user: will });
+  await db.call('set_table_options', { table_name: 'will.feedback', history: true, shared: true }, { user: will });
+  await db.call('insert_row', { table_name: 'will.feedback', data: { gui_id: guiId, note: 'from will', done: false } }, { user: will });
+  await syncNow();
+  await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
+  await page.waitForSelector('#feedback:not([hidden])');
+  assert.equal(await page.locator('#feedback .count').textContent(), '1');
+  await page.click('#feedback');
+  assert.equal(await page.locator('#feedbackpanel .fb-note').allTextContents().then((t) => t.join()), 'from will');
+  await context.setOffline(true);
+  try {
+    await page.fill('#fbnote', 'the button is too small');
+    await page.click('#fbsend');
+    await page.waitForFunction(() => document.querySelector('#feedback .count')?.textContent === '2');
+    await page.locator('#feedbackpanel [data-fbdone]').last().check(); // will's note: the table is shared
+    await page.waitForFunction(() => document.querySelector('#feedback .count')?.textContent === '1');
+  } finally { await context.setOffline(false); }
+  await page.keyboard.press('Escape');
+  await syncNow();
+  const rows = (await db.pool.query('select f.note, f.done, f.version, u.username from will.feedback f join app.users u on u.id = f.owned_by order by f.id')).rows;
+  assert.deepEqual(rows.map((r) => [r.note, r.done, r.username]), [['from will', true, 'will'], ['the button is too small', false, 'alex']]);
+  assert.equal(rows[1].version, 1);
+  // Copying the link says so.
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.click('#copylink');
+  await page.waitForSelector('.toast:has-text("Link copied")');
 });
 
 test('downloads: a choice per app, then offline, updated when the list changes, and removable', async () => {
@@ -158,7 +197,13 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
   const two = await create('Files two', ['alex/b.bin', 'alex/missing.bin']);
   await syncNow();
   const show = async (id) => { await page.goto(`${servers.webUrl}/#/`); await page.waitForSelector('.app-card'); await page.goto(`${servers.webUrl}/#/gui/${id}`); await page.waitForSelector('iframe'); await appFrame().waitForSelector('#s', { state: 'attached' }); };
-  const state = (s) => page.waitForSelector(`#download[data-state="${s}"]`);
+  const state = (s) => page.waitForSelector(`#syncstatus[data-download="${s}"]`);
+  // The download is in the sync panel: open it, press its button, close it.
+  const press = async (id = '#download') => {
+    if (!(await page.locator('#syncpanel').isVisible())) await page.click('#syncstatus');
+    await page.click(id);
+    await page.keyboard.press('Escape');
+  };
   const kept = () => page.evaluate(async () => {
     const name = (await caches.keys()).find((k) => k.startsWith('potluck-files2-'));
     return (await (await caches.open(name)).keys()).map((r) => r.url.split('/').pop()).filter((n) => n.endsWith('.bin')).sort();
@@ -166,12 +211,17 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
 
   await show(one);
   await state('off');
+  await page.click('#syncstatus');
   assert.match(await page.locator('#download').textContent(), /3 MB/);
+  await page.keyboard.press('Escape');
   assert.deepEqual(servers.stats.files, [], 'nothing is fetched until asked');
-  await page.click('#download');
+  await press();
   await state('saved');
   await appFrame().waitForFunction(() => s.textContent === 'all saved');
   assert.deepEqual(await kept(), ['a.bin', 'b.bin']);
+  await page.click('#syncstatus');
+  assert.equal(await page.locator('#syncpanel #download').count(), 0, 'nothing to press once downloaded');
+  await page.keyboard.press('Escape');
 
   await context.setOffline(true);
   await show(one);
@@ -193,22 +243,22 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
 
   await show(two);
   await state('off');
-  await page.click('#download');
+  await press();
   await state('stopped');
   servers.stored.set('alex/missing.bin', Buffer.from('m'));
-  await page.click('#download');
+  await press();
   await state('saved');
 
   page.once('dialog', (d) => d.accept());
   await show(one);
   await state('saved');
-  await page.click('#download');
+  await press('#removedownload');
   await state('off');
   await page.waitForTimeout(300);
   assert.deepEqual(await kept(), ['b.bin', 'missing.bin'], 'a file another download needs stays');
   await page.goto(`${servers.webUrl}/#/`);
   await page.waitForSelector('.app-card');
-  assert.equal(await page.locator('#download:visible').count(), 0);
+  assert.equal(await page.locator('#syncstatus[data-download]').count(), 0);
   await page.waitForSelector('.downloaded');
   assert.deepEqual(await marked(), ['Files two']);
 });

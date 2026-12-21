@@ -778,15 +778,29 @@ function syncSummary(st) {
   if (st.pending) return `${st.pending} change${st.pending === 1 ? '' : 's'} waiting to sync`;
   return SYNC_LABELS[st.state] ?? st.state;
 }
+// The cloud stays still through the routine: a change that uploads within a few seconds and the background
+// sync every half minute don't touch it. It changes for what needs attention (offline, a failed sync, changes
+// still waiting after SLOW_SYNC_MS) and pulses only during a sync someone asked for (Sync now) or the very
+// first one. The panel and the button's label always tell the exact state.
+const SLOW_SYNC_MS = 10_000;
+let pendingSince = 0, pendingTimer = null, manualSync = false, shownTone = 'idle';
 function drawSyncStatus() {
   const button = topBar.querySelector('#syncstatus');
   if (!button || !store) return;
   const st = store.status;
-  const tone = st.state === 'syncing' ? 'syncing' : st.state === 'error' ? 'error' : st.pending ? 'pending' : st.state === 'synced' ? 'ok' : st.state === 'offline' ? 'off' : 'idle';
-  // Syncs run every half minute: the icon only pulses during one, rather than changing back and forth.
+  if (!st.pending) { pendingSince = 0; clearTimeout(pendingTimer); }
+  else if (!pendingSince) { pendingSince = Date.now(); clearTimeout(pendingTimer); pendingTimer = setTimeout(drawSyncStatus, SLOW_SYNC_MS + 50); }
+  const stuck = !!st.pending && Date.now() - pendingSince >= SLOW_SYNC_MS;
+  const settled = st.state === 'error' ? 'error' : st.state === 'offline' ? 'off' : stuck ? 'pending' : st.lastSync || st.state === 'synced' ? 'ok' : 'idle';
+  const prev = shownTone;
+  let tone = settled;
+  if (st.state === 'syncing') {
+    if (manualSync || !st.lastSync) tone = 'syncing';
+    else tone = prev === 'off' || prev === 'error' ? prev : stuck ? 'pending' : 'ok'; // background: keep what was shown
+  }
   if (tone !== 'syncing') button.querySelector('svg').innerHTML = CLOUDS[tone];
-  button.dataset.tone = tone;
-  button.querySelector('.count').textContent = st.pending ? String(st.pending) : '';
+  button.dataset.tone = shownTone = tone;
+  button.querySelector('.count').textContent = st.pending && tone !== 'ok' && tone !== 'idle' ? String(st.pending) : '';
   drawDownload(); // also sets the button's label and redraws the panel if it's open
 }
 
@@ -820,7 +834,8 @@ function drawSyncPanel() {
   panel.querySelector('#syncnow').onclick = async () => {
     const n = String(Number(panel.dataset.asked ?? 0) + 1);
     panel.dataset.asked = n;
-    await store?.sync();
+    manualSync = true;
+    try { await store?.sync(); } finally { manualSync = false; drawSyncStatus(); }
     panel.dataset.done = n; // the sync this click asked for has finished (tests wait on it)
   };
 }

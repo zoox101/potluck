@@ -310,6 +310,24 @@ test('a write the server refuses is undone and reported', async () => {
   assert.equal(await syncState(), 'ok');
 });
 
+test('routine syncing leaves the top bar still', async () => {
+  // Watch every change to the cloud: a quick upload and background syncs must not touch it.
+  await page.evaluate(() => {
+    const b = document.querySelector('#syncstatus');
+    window.cloudSeen = [];
+    const note = () => cloudSeen.push(`${b.dataset.tone}:${b.querySelector('.count').textContent}`);
+    new MutationObserver(note).observe(b, { attributes: true, attributeFilter: ['data-tone'], subtree: true, childList: true, characterData: true });
+  });
+  const row = await appFrame().evaluate(() => db.insert('alex.tasks', { title: 'quiet' }));
+  await appFrame().evaluate(() => db.sync.now());
+  assert.deepEqual((await db.pool.query('select title from alex.tasks')).rows, [{ title: 'quiet' }]);
+  await appFrame().evaluate((id) => db.remove('alex.tasks', id), row.id);
+  await appFrame().evaluate(() => db.sync.now());
+  assert.deepEqual((await db.pool.query('select title from alex.tasks')).rows, []);
+  assert.deepEqual([...new Set(await page.evaluate(() => cloudSeen))].filter((s) => s !== 'ok:'), []);
+  assert.equal(await page.locator('#syncstatus').getAttribute('data-tone'), 'ok');
+});
+
 test('other people\'s rows cannot be changed, even offline', async () => {
   const [{ id }] = await appFrame().evaluate(() => db.query("select id from alex.notes where text = 'from sam'"));
   await assert.rejects(appFrame().evaluate((rid) => db.update('alex.notes', rid, { text: 'mine now' }), id), /not yours/);

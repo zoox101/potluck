@@ -400,6 +400,42 @@ test('a brand-new device works offline after its very first visit', async () => 
   await fresh.close();
 });
 
+test('the installed app reopens where it was left', async () => {
+  // A phone that closed the installed app starts it again at start_url, with no place in the address.
+  const reopen = async ({ installed }) => {
+    const p = await context.newPage();
+    if (installed) await p.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
+    await p.goto(`${servers.webUrl}/`);
+    await p.waitForSelector('.app-card, iframe');
+    return p;
+  };
+  await page.goto(`${servers.webUrl}/#/gui/${guiId}/day-2`);
+  await page.waitForFunction(() => document.querySelector('iframe'));
+  await assert.doesNotReject(() => appFrame().waitForSelector('#notes li', { timeout: 15000 }));
+  let p = await reopen({ installed: true });
+  assert.equal(await p.evaluate(() => location.hash), `#/gui/${guiId}/day-2`);
+  assert.equal(await p.locator('iframe').count(), 1);
+  // A place an app moves to inside itself counts too.
+  const frame = p.frames().find((f) => f !== p.mainFrame());
+  await frame.waitForSelector('#notes li');
+  await frame.evaluate(() => db.setPath('day-5'));
+  await p.close();
+  p = await reopen({ installed: true });
+  assert.equal(await p.evaluate(() => location.hash), `#/gui/${guiId}/day-5`);
+  await p.close();
+  // A plain browser tab opens what its address names.
+  p = await reopen({ installed: false });
+  assert.equal(await p.locator('.app-card').count() > 0, true);
+  // Going back to the dashboard is a place as well.
+  await p.goto(`${servers.webUrl}/#/`);
+  await p.waitForSelector('.app-card');
+  await p.close();
+  p = await reopen({ installed: true });
+  assert.equal(await p.locator('.app-card').count() > 0, true);
+  assert.equal(await p.locator('iframe').count(), 0);
+  await p.close();
+});
+
 test('signing out deletes the device copy', async () => {
   await page.goto(`${servers.webUrl}/#/settings`);
   await page.click('#out');

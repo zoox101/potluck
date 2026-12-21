@@ -162,6 +162,7 @@ async function render() {
   if (store?.uid !== user.id) openStore(user);
   if (!store.info?.me) return renderSetup(user, turn);
   info = { ...store.info, email: user.email };
+  rememberPlace(user.id);
   if (route === 'gui' && id) return renderGui(id, turn, rest.join('/'));
   if (route === 'settings') return renderSettings();
   renderDashboard();
@@ -648,7 +649,10 @@ function bridge(frame, id) {
       }
     }
     if (m.type === 'open' && /^#\/gui\/[\w-]+(\/|$)/.test(m.hash)) followLink(m.hash);
-    if (m.type === 'path') history.replaceState(history.state, '', `${location.hash.split('/').slice(0, 3).join('/')}${m.path ? `/${encodeURIComponent(m.path)}` : ''}`);
+    if (m.type === 'path') {
+      history.replaceState(history.state, '', `${location.hash.split('/').slice(0, 3).join('/')}${m.path ? `/${encodeURIComponent(m.path)}` : ''}`);
+      rememberPlace(s.uid);
+    }
     if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');
     if (m.type === 'geo-watch') watchLocation(m.sub, !!m.precise);
     if (m.type === 'geo-stop') stopLocation(m.sub);
@@ -1209,6 +1213,23 @@ const SAVE_KEY = {
   'Windows (PowerShell)': 'New-Item -ItemType Directory -Force "$HOME\\.config\\potluck" | Out-Null; Get-Clipboard | Set-Content -NoNewline "$HOME\\.config\\potluck\\agent.key"',
   Linux: 'mkdir -p ~/.config/potluck && xclip -o -selection clipboard > ~/.config/potluck/agent.key && chmod 600 ~/.config/potluck/agent.key',
 };
+
+// Coming back to where you were. A phone closes an installed app it hasn't shown for a while, and opening
+// it again starts at the manifest's start_url (the dashboard). So the place each signed-in person is at
+// (page and path) is kept, and an installed app started with no place of its own goes back there. A plain
+// browser tab keeps its own address, so a typed or bookmarked address still opens what it names.
+const placeKey = (uid) => `potluck:place:${uid}`; // removed with the device copy on sign-out
+function rememberPlace(uid) {
+  try { localStorage.setItem(placeKey(uid), location.hash || '#/'); } catch {}
+}
+(function returnToPlace() {
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (!installed || arrival.login || arrival.expired || location.hash.replace(/^#\/?/, '')) return;
+  const uid = storedSession()?.user?.id;
+  let place = null;
+  try { place = uid && localStorage.getItem(placeKey(uid)); } catch {}
+  if (place && /^#\/(gui\/[\w-]+|settings)(\/|$)/.test(place)) history.replaceState(null, '', location.pathname + location.search + place);
+})();
 
 addEventListener('hashchange', act(render));
 // Signed out elsewhere (another tab, or the session was revoked): show the sign-in page. The device copy

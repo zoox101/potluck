@@ -15,6 +15,7 @@ export const SDK = `<script>
     }
     if (m.type === 'change' && subs[m.sub]) subs[m.sub](m.payload);
     if (m.type === 'geo' && geo[m.sub]) { const [ok, fail] = geo[m.sub]; m.error ? fail?.(new Error(m.error)) : ok(m.position); }
+    if (m.type === 'screen-show') showScreen(m.scroll);
     if (m.type === 'sync') { syncStatus = m.status; syncFns.forEach((fn) => { try { fn(m.status); } catch (err) { console.error(err); } }); }
   });
   const call = (method, args = {}) => new Promise((resolve, reject) => {
@@ -58,8 +59,63 @@ export const SDK = `<script>
     parent.postMessage({ type: 'open', hash }, '*');
     if (window.__potluckShell) try { window.open(window.__potluckShell + hash, '_top'); } catch {}
   });
+  // The saved screen (see db.keepScreen). Only the shell's copy leaves the frame: the page as it looks now,
+  // without its scripts, and where it is scrolled to.
+  let screenTimer = 0, touchedAt = 0;
+  for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { touchedAt = Date.now(); }, true);
+  // Fonts are inlined in the styles, and slow to read in: leave out those the page hasn't used. document.fonts
+  // lists the @font-face rules in the order they are written; if that doesn't add up, keep them all.
+  const dropUnusedFonts = (root) => {
+    const rule = /@font-face\\s*\\{[^}]*\\}/g, styles = [...root.querySelectorAll('style')];
+    const rules = styles.flatMap((el) => el.textContent.match(rule) || []), faces = [...document.fonts];
+    const bare = (family) => family.trim().replace(/^["']|["']$/g, '');
+    if (!rules.every((r, i) => faces[i] && bare(r.match(/font-family\\s*:([^;}]+)/)?.[1] || '') === bare(faces[i].family))) return;
+    // The same file given for several weights is a variable font: once is enough, for the whole range.
+    const weight = /font-weight\\s*:\\s*(\\d+)\\s*(?=[;}])/;
+    const used = rules.filter((r, i) => faces[i].status !== 'unloaded');
+    const weights = {};
+    for (const r of used) if (weight.test(r)) (weights[r.replace(weight, '')] ||= []).push(+r.match(weight)[1]);
+    let i = 0;
+    const done = new Set();
+    for (const el of styles) {
+      el.textContent = el.textContent.replace(rule, (r) => {
+        if (faces[i++].status === 'unloaded') return '';
+        const key = r.replace(weight, ''), all = weights[key];
+        if (!all || all.length < 2) return r;
+        if (done.has(key)) return '';
+        done.add(key);
+        return r.replace(weight, 'font-weight: ' + Math.min(...all) + ' ' + Math.max(...all));
+      });
+    }
+  };
+  const keepScreen = () => {
+    parent.postMessage({ type: 'screen-ready' }, '*');
+    const asked = Date.now();
+    clearTimeout(screenTimer);
+    screenTimer = setTimeout(() => {
+      if (document.hidden || touchedAt >= asked) return; // someone is using the page: not how it opens
+      const root = document.documentElement.cloneNode(true);
+      root.querySelectorAll('script, noscript, iframe, object, embed, base, meta[http-equiv]').forEach((el) => el.remove());
+      root.querySelectorAll('[src^="blob:"]').forEach((el) => el.removeAttribute('src')); // gone with this page
+      dropUnusedFonts(root);
+      const els = {};
+      document.querySelectorAll('[id]').forEach((el) => { if (el.scrollLeft || el.scrollTop) els[el.id] = [el.scrollLeft, el.scrollTop]; });
+      parent.postMessage({ type: 'screen', html: root.outerHTML, scroll: { x: scrollX, y: scrollY, els } }, '*');
+    }, 500);
+  };
+  // The shell is about to take the saved screen away: be where the person scrolled it to, drawn, then say so.
+  const showScreen = (scroll) => {
+    if (scroll) {
+      scrollTo({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+      for (const [id, [left, top]] of Object.entries(scroll.els)) document.getElementById(id)?.scrollTo({ left, top, behavior: 'instant' });
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage({ type: 'screen-shown' }, '*')));
+  };
   window.db = {
     call,
+    // Call it each time the page has drawn itself fully as it looks on opening. The shell keeps a picture of that
+    // and shows it the next time the page opens, until this is called again.
+    keepScreen,
     path: '', // what followed the id in the link that opened this app, e.g. 'Taipei' (set by the shell)
     setPath: (path) => parent.postMessage({ type: 'path', path: String(path ?? '') }, '*'),
     back: () => parent.postMessage({ type: 'back' }, '*'),

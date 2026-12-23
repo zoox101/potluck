@@ -519,13 +519,55 @@ test('kept results are never older than the device copy', async () => {
   assert.ok((await notes()).includes('after the last query (alex)'));
 });
 
+test('an app that keeps its screen opens on it, then takes over where it was scrolled to', async () => {
+  const code = `<!doctype html><html><head><style>p{height:200px;margin:0}</style></head><body onclick="document.title='tapped'"><div id="out"></div><script>
+    window.ran = true;
+    db.query('select text from alex.notes order by id').then(async (rows) => {
+      if (window.name !== 'x') await new Promise((ok) => setTimeout(ok, 1500));
+      document.getElementById('out').innerHTML = Array.from({ length: 30 }, (_, i) => '<p>line ' + i + ' of ' + rows[0].text + '</p>').join('');
+      db.keepScreen();
+    });
+  <\/script></body></html>`;
+  const { id } = await db.call('create_gui', { name: 'Long', code: code.replace('<\\/script>', '</script>'), reads: ['alex.notes'], icon: 'list' }, { user: alex });
+  await page.goto('about:blank');
+  await page.goto(`${servers.webUrl}/#/`);
+  await syncNow();
+  const live = () => page.frameLocator('iframe:not(.screen)'), saved = () => page.frameLocator('iframe.screen');
+  await page.goto(`${servers.webUrl}/#/gui/${id}`);
+  await live().locator('p').first().waitFor();
+  assert.equal(await page.locator('iframe.screen').count(), 0, 'nothing kept before the first visit');
+  const kept = () => page.evaluate(async () => { const n = (await caches.keys()).find((k) => k.startsWith('potluck-screens-')); return n ? (await (await caches.open(n)).keys()).length : 0; });
+  for (let i = 0; i < 50 && !(await kept()); i++) await page.waitForTimeout(100);
+  assert.equal(await kept(), 1);
+  await page.goto('about:blank');
+  await page.goto(`${servers.webUrl}/#/gui/${id}`);
+  await saved().locator('p').first().waitFor({ timeout: 1400 });
+  assert.equal(await live().locator('p').count(), 0, 'the app itself has not drawn yet');
+  const frame = await (await page.locator('iframe.screen').elementHandle()).contentFrame();
+  assert.equal(await frame.evaluate(() => window.ran), undefined, "the app's scripts don't run in the picture");
+  await page.mouse.move(300, 300);
+  await page.mouse.wheel(0, 900);
+  await frame.waitForFunction(() => scrollY === 900);
+  await page.waitForFunction(() => !document.querySelector('iframe.screen'));
+  const app = await (await page.locator('iframe').elementHandle()).contentFrame();
+  assert.equal(await app.evaluate(() => scrollY), 900);
+  assert.equal(await app.locator('p').count(), 30);
+  // Leaving at once takes the picture along; another place in the app doesn't use it.
+  await page.goto(`${servers.webUrl}/#/`);
+  await page.waitForSelector('.app-card');
+  assert.equal(await page.locator('iframe').count(), 0);
+  await page.goto(`${servers.webUrl}/#/gui/${id}/elsewhere`);
+  await live().locator('p').first().waitFor();
+  assert.equal(await page.locator('iframe.screen').count(), 0);
+});
+
 test('signing out deletes the device copy', async () => {
   await page.goto(`${servers.webUrl}/#/settings`);
   await page.click('#out');
   await page.waitForSelector('text=View dashboard');
   const left = await page.evaluate(async () => ({
     dbs: (await indexedDB.databases()).map((d) => d.name).filter((n) => n.includes('potluck')),
-    caches: (await caches.keys()).filter((k) => /^potluck-(guis|files|results)/.test(k)),
+    caches: (await caches.keys()).filter((k) => /^potluck-(guis|files|results|screens)/.test(k)),
     keys: Object.keys(localStorage).filter((k) => k.startsWith('potluck:') || k.startsWith('sb-')),
   }));
   assert.deepEqual(left, { dbs: [], caches: [], keys: [] });

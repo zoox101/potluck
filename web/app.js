@@ -524,10 +524,22 @@ async function renderKeys() {
 async function renderGui(id, turn, path) {
   const listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
+  main.className = 'full';
+  main.innerHTML = '';
+  const saved = await savedScreen(id, listed?.version, path);
+  if (turn !== renders) return;
+  if (saved) {
+    cleanup = saved.remove;
+    main.append(saved.frame);
+    await saved.drawn; // before the app itself gets busy
+    if (turn !== renders) return;
+  }
   let gui = await store.gui(id);
   if (!gui) {
     try { gui = await store.fetchGui(id); } catch (err) {
       if (turn !== renders) return;
+      saved?.remove();
+      main.className = '';
       if (!isOffline(err)) throw err;
       main.innerHTML = `<div class="login"><h2>Not on this device yet</h2>
         <p class="muted">This app hasn't been downloaded to this device. Open it once with an internet connection and it will work offline after that.</p>
@@ -540,14 +552,93 @@ async function renderGui(id, turn, path) {
   const meta = listed ?? gui;
   renderTop(meta.name, meta, String(gui.version));
   document.title = `${meta.name} · Potluck`;
-  main.className = 'full';
-  main.innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation" title="${esc(meta.name)}"></iframe>`;
-  const frame = main.querySelector('iframe');
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation');
+  frame.title = meta.name;
+  main.prepend(frame); // under the saved screen, if there is one
   const unbridge = bridge(frame, id);
+  const unscreen = watchScreen(frame, id, gui.version, saved);
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
-  cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
+  cleanup = () => { unbridge(); unscreen(); unwatch(); unfeedback(); document.title = 'Potluck'; };
   frame.srcdoc = withSdk(gui.doc, path);
+}
+
+// An app that calls db.keepScreen opens on a picture of how it last looked: its HTML without scripts, in a frame
+// of its own over the app, until the app has drawn itself. It can be read and scrolled; taps do nothing.
+async function savedScreen(id, version, path) {
+  let place = path;
+  try { place = decodeURIComponent(path); } catch {}
+  const screen = await store.screen(id, version, place).catch(() => null);
+  if (!screen) return null;
+  const frame = document.createElement('iframe');
+  frame.className = 'screen';
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.tabIndex = -1;
+  // Only our script runs in it (the policy refuses the rest): it scrolls to where the page was, and tells where
+  // the person has scrolled it since.
+  const nonce = crypto.randomUUID();
+  const script = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'"><script nonce="${nonce}">(() => {
+    const kept = ${JSON.stringify(screen.scroll).replace(/</g, '\\u003c')};
+    let used = false;
+    for (const type of ['touchmove', 'wheel', 'mousedown']) addEventListener(type, () => { used = true; }, { passive: true, capture: true });
+    addEventListener('click', (e) => e.preventDefault(), true);
+    const place = () => {
+      if (used) return;
+      scrollTo({ left: kept.x, top: kept.y, behavior: 'instant' });
+      for (const [id, [left, top]] of Object.entries(kept.els)) document.getElementById(id)?.scrollTo({ left, top, behavior: 'instant' });
+    };
+    addEventListener('DOMContentLoaded', () => {
+      place();
+      document.fonts.ready.then(place); // text can take up more or less room once its font is in
+      document.fonts.addEventListener('loadingdone', place);
+      requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage({ type: 'drawn' }, '*')));
+    });
+    addEventListener('message', (e) => {
+      if (e.source !== parent) return;
+      const els = {};
+      document.querySelectorAll('[id]').forEach((el) => { if (el.scrollLeft || el.scrollTop) els[el.id] = [el.scrollLeft, el.scrollTop]; });
+      parent.postMessage({ type: 'scrolled', scroll: used ? { x: scrollX, y: scrollY, els } : null }, '*');
+    });
+  })();<\/script>`;
+  frame.srcdoc = '<!doctype html>' + screen.html.replace(/<head[^>]*>/i, (m) => m + script);
+  const waiting = {};
+  const onMessage = (e) => { if (e.source === frame.contentWindow) waiting[e.data?.type]?.(e.data); };
+  addEventListener('message', onMessage);
+  const heard = (type, ms) => new Promise((ok) => { waiting[type] = ok; setTimeout(ok, ms); });
+  return {
+    frame,
+    drawn: heard('drawn', 700),
+    scrolled: () => { const answer = heard('scrolled', 150); frame.contentWindow?.postMessage('scrolled?', '*'); return answer.then((m) => m?.scroll ?? null); },
+    remove: () => { removeEventListener('message', onMessage); frame.remove(); },
+  };
+}
+
+// Save the app's screen when it offers one, and take the saved one away once the app is drawn under it (or
+// after a while, should it never say so).
+function watchScreen(frame, id, version, saved) {
+  const s = store;
+  let swapping = false;
+  const late = setTimeout(() => saved?.remove(), 12_000);
+  const onMessage = async (e) => {
+    if (e.source !== frame.contentWindow) return;
+    const m = e.data || {};
+    if (m.type === 'screen-ready' && saved && !swapping) {
+      swapping = true;
+      const scroll = await saved.scrolled();
+      frame.contentWindow?.postMessage({ type: 'screen-show', scroll }, '*');
+      setTimeout(() => saved.remove(), 600);
+    }
+    if (m.type === 'screen-shown') saved?.remove();
+    if (m.type === 'screen' && typeof m.html === 'string') {
+      let place = location.hash.split('/').slice(3).join('/');
+      try { place = decodeURIComponent(place); } catch {}
+      s.keepScreen(id, { version, path: place, html: m.html, scroll: m.scroll }).catch(() => {});
+    }
+  };
+  addEventListener('message', onMessage);
+  return () => { clearTimeout(late); removeEventListener('message', onMessage); saved?.remove(); };
 }
 
 // The version in the top bar, colored by what we know: green when checked and newest, gray when offline or not

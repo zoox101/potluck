@@ -561,12 +561,27 @@ export class Store {
     return kept;
   }
 
+  // The saved screen of an app that asked for one (db.keepScreen): {version, path, html, scroll}. It's only
+  // shown for the version and the place inside the app it was made from.
+  async #screenCache() { return caches.open(`potluck-screens-${this.uid}`); }
+  async screen(id, version, path) {
+    const kept = await (await (await this.#screenCache()).match(this.#guiKey(id)))?.json();
+    return kept && kept.version === version && kept.path === path ? kept : null;
+  }
+  async keepScreen(id, screen) {
+    const body = JSON.stringify(screen);
+    if (this.wiped || body.length > KEEP_LENGTH) return;
+    await (await this.#screenCache()).put(this.#guiKey(id), new Response(body, { headers: { 'Content-Type': 'application/json' } }));
+  }
+
   // Keep every app's latest version; drop deleted ones. An app whose CDN files failed to download is
   // tried again after ten minutes.
   async #refreshGuis() {
     const cache = await this.#guiCache();
     const wanted = new Set((this.info?.guis ?? []).map((g) => this.#guiKey(g.id)));
     for (const req of await cache.keys()) if (!wanted.has(req.url)) await cache.delete(req);
+    const screens = await this.#screenCache();
+    for (const req of await screens.keys()) if (!wanted.has(req.url)) await screens.delete(req);
     for (const g of this.info?.guis ?? []) {
       const kept = await this.gui(g.id);
       if (kept && kept.version === g.version && (kept.complete || Date.now() - kept.tried < 600_000)) continue;
@@ -585,6 +600,7 @@ export class Store {
     this.wiped = true;
     await this.keeping;
     await caches.delete(this.#resultsName());
+    await caches.delete(`potluck-screens-${this.uid}`);
     await caches.delete(`potluck-guis-${this.uid}`);
     await caches.delete(`potluck-files2-${this.uid}`);
     for (const k of Object.keys(localStorage)) if (k.startsWith('potluck:') && k.includes(this.uid)) localStorage.removeItem(k);

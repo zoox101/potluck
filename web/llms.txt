@@ -71,6 +71,7 @@ A plain link opens another page, and swiping back returns. Add a path to point a
 ```
 
 - `db.path` is the path this page was opened with, decoded (`''` if none). Read it once at the start.
+- `db.keepScreen()` makes a page seem to open at once. Call it every time the page has fully drawn itself the way it looks on opening (all data in, nothing opened or filtered by the viewer). Potluck keeps a picture of it on the device and shows that next time, readable and scrollable but not tappable, until the page calls it again. Use it on pages that take a moment to draw; without it nothing changes.
 - `db.setPath('day-3')` updates the page's own address without reloading it, so coming back to the page (or copying its link) reopens the same place.
 - `db.back()` returns to the page that linked here, or to the apps list.
 

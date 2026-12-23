@@ -9,6 +9,8 @@
 //  * Syncing then pulls every row changed since the last sync (sync_pull) and keeps app code and the
 //    describe() result. It runs whenever a connection seems to work; every request has a short timeout,
 //    and nothing on screen waits for it.
+//  * Starting PGlite takes a while (it loads all its files), so results of apps' queries are kept too, and
+//    answer the same queries at startup, as long as no table they read has changed since.
 //  * Apps are kept in the Cache API with their CDN scripts and stylesheets inlined (an app's sandboxed
 //    iframe is out of the service worker's reach, so those files couldn't be served offline otherwise).
 const PGLITE = 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite@0.6.2/dist/';
@@ -20,6 +22,11 @@ const TABLE_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
 const SYSTEM = ['id', 'owned_by', 'created_at', 'updated_at'];
 const TYPES = new Set(['text', 'integer', 'bigint', 'numeric', 'boolean', 'date', 'timestamp with time zone', 'jsonb', 'uuid']);
 const BULK = 50; // more changes than this to one table in one sync: subscribers get one 'SYNC' event instead
+
+// Kept query results: at most this many, none longer than this (characters of JSON). A query that depends
+// on the time or chance, or that looks at more than member tables, is never kept.
+const KEEP_RESULTS = 150, KEEP_LENGTH = 4_000_000;
+const UNKEEPABLE = /\b(now|today|tomorrow|yesterday|age|current_\w+|local_?time\w*|\w+_timestamp|timeofday|random\w*|gen_random_uuid|setseed|nextval|_potluck|pg_\w+|information_schema)\b/i;
 
 // Row ids made on the device: milliseconds since 2026-01-01 times 4096, plus 12 random bits. The server's
 // app.new_id() makes the same kind, so ids sort by creation time wherever a row was made.
@@ -58,8 +65,13 @@ export class Store {
       if (data.type === 'change') this.#dispatch(data.table, data.payloads, false);
       if (data.type === 'synced') { this.#loadInfo(); this.#setStatus({ ...data.status, state: this.status.state === 'syncing' ? 'syncing' : data.status.state }); }
     };
-    this.ready = this.#open();
-    this.ready.catch(() => {});
+    this.opened = false;
+    this.keeping = Promise.resolve(); // kept results are written one at a time
+    this.keptAs = new Map(); // query -> the table marks its kept result was stored with
+    this.checking = Promise.resolve();
+    this.ready = this.#open().then(() => { this.opened = true; });
+    // With no device database nothing here would notice changes: forget the kept results.
+    this.ready.catch(() => { this.opened = true; caches.delete(this.#resultsName()).catch(() => {}); });
   }
 
   async #open() {
@@ -106,13 +118,86 @@ export class Store {
   describe() { return this.info && { me: this.info.me, tables: this.info.tables, guis: this.info.guis, help: this.info.help }; }
 
   async query(sql) {
-    await this.ready;
     const text = String(sql ?? '').trim().replace(/[;\s]+$/, '');
-    return this.pg.transaction(async (tx) => {
+    if (!this.opened) {
+      const kept = await this.#keptResult(text).catch(() => null);
+      if (kept) { this.#check(text, kept); return kept.rows; }
+    }
+    return this.#run(text);
+  }
+
+  async #run(text) {
+    await this.ready;
+    const tables = this.#tablesIn(text);
+    const marks = this.#marks(tables);
+    const out = await this.pg.transaction(async (tx) => {
       await tx.exec('set transaction read only');
       const { rows } = await tx.query(`select coalesce(jsonb_agg(q), '[]'::jsonb) as r from (${text}) q`);
       return rows[0].r;
     });
+    this.#keepResult(text, tables, marks, out);
+    return out;
+  }
+
+  // ---------- kept query results (for startup) ----------
+
+  // Each table has a mark in localStorage, replaced before and after every change to it on the device. A
+  // kept result is used only while the marks of all its tables are the ones it was made with, so it's what
+  // the device database would answer. The mark is replaced as soon as a write is asked for, so a query
+  // made right after it waits for the database instead of showing the old rows.
+  #markKey(table) { return `potluck:mark:${this.uid}:${table}`; }
+  #touch(table) { try { localStorage.setItem(this.#markKey(table), Math.random().toString(36).slice(2)); } catch {} }
+  #marks(tables) { return Object.fromEntries(tables.map((t) => [t, localStorage.getItem(this.#markKey(t)) ?? ''])); }
+
+  // The member tables a query reads (or may read: any whose name appears in it), or none if its result can't be kept.
+  #tablesIn(text) {
+    if (UNKEEPABLE.test(text)) return [];
+    const plain = text.toLowerCase().replace(/"/g, '').replace(/\s*\.\s*/g, '.');
+    return [...this.columns.keys(), 'app.users'].filter((t) => plain.includes(t));
+  }
+
+  #resultsName() { return `potluck-results-${this.uid}`; }
+  async #resultKey(text) {
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    const hex = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return new URL(`potluck-cache/${this.uid}/result/${hex}`, location.href).href;
+  }
+
+  async #keptResult(text) {
+    const hit = await (await caches.open(this.#resultsName())).match(await this.#resultKey(text));
+    if (!hit) return null;
+    const kept = await hit.json();
+    const same = JSON.stringify(this.#marks(Object.keys(kept.marks))) === JSON.stringify(kept.marks);
+    return kept.text === text && same ? kept : null;
+  }
+
+  #keepResult(text, tables, marks, rows) {
+    const as = JSON.stringify(marks);
+    if (!tables.length || this.keptAs.get(text) === as || JSON.stringify(this.#marks(tables)) !== as) return;
+    const body = JSON.stringify({ text, marks, rows }); // now, before the app gets the rows and may change them
+    if (body.length > KEEP_LENGTH) return;
+    this.keptAs.set(text, as);
+    this.keeping = this.keeping.then(async () => {
+      if (this.wiped) return;
+      const cache = await caches.open(this.#resultsName());
+      await cache.put(await this.#resultKey(text), new Response(body, { headers: { 'Content-Type': 'application/json' } }));
+      const keys = await cache.keys(); // oldest first
+      for (const key of keys.slice(0, Math.max(0, keys.length - KEEP_RESULTS))) await cache.delete(key);
+    }).catch(() => { this.keptAs.delete(text); });
+  }
+
+  // Once the database is up, make sure a kept result was right (a phone can stop the page between a change
+  // and its mark). If it wasn't, subscribers reload.
+  #check(text, kept) {
+    const before = JSON.stringify(kept.rows), marks = JSON.stringify(kept.marks);
+    this.checking = this.checking.then(async () => {
+      const now = JSON.stringify(await this.#run(text));
+      const tables = Object.keys(kept.marks);
+      // Changed in the meantime: subscribers have heard already.
+      if (now !== before && JSON.stringify(this.#marks(tables)) === marks) {
+        for (const t of tables) { this.#touch(t); this.#dispatch(t, [{ event: 'SYNC', new: null, old: null }], false); }
+      }
+    }).catch(() => {});
   }
 
   #table(name) {
@@ -139,21 +224,28 @@ export class Store {
     return (await this.#insert(table, rows, 'insert_rows')).length;
   }
 
+  // Mark a table as changed when a write to it is asked for, and again when it's done.
+  async #marked(table, write) {
+    this.#touch(table);
+    try { return await write(); } finally { this.#touch(table); }
+  }
+
   async #insert(table, rows, method) {
+    this.#touch(table);
     await this.ready;
     const cols = this.#table(table);
     if (!Array.isArray(rows)) throw new Error('rows must be an array of objects');
     rows.forEach((r) => this.#checkData(r, cols, true));
     const now = new Date().toISOString();
     const full = rows.map((r) => ({ ...r, id: r.id ?? newId(), owned_by: this.uid, created_at: now, updated_at: now }));
-    const out = await this.pg.transaction(async (tx) => {
+    const out = await this.#marked(table, () => this.pg.transaction(async (tx) => {
       const { rows: made } = await tx.query(
         `insert into ${fq(table)} as t select * from jsonb_populate_recordset(null::${fq(table)}, $1) returning to_jsonb(t) as r`, [JSON.stringify(full)]);
       const sent = full.map(({ owned_by, created_at, updated_at, ...r }) => r);
       await tx.query('insert into _potluck.outbox (method, args, t, ids) values ($1, $2, $3, $4)', [
         method, JSON.stringify(method === 'insert_row' ? { table_name: table, data: sent[0] } : { table_name: table, rows: sent }), table, sent.map((r) => r.id)]);
       return made.map((m) => m.r);
-    });
+    }));
     this.#changed(table, out.map((r) => ({ event: 'INSERT', new: r, old: {} })));
     return out;
   }
@@ -167,11 +259,12 @@ export class Store {
   }
 
   async update(table, id, data) {
+    this.#touch(table);
     await this.ready;
     const cols = this.#table(table);
     this.#checkData(data, cols, false);
     const keys = Object.keys(data).map(qi).join(', ');
-    const [old, row] = await this.pg.transaction(async (tx) => {
+    const [old, row] = await this.#marked(table, () => this.pg.transaction(async (tx) => {
       const before = await this.#ownRow(tx, table, id);
       const { rows } = await tx.query(
         `update ${fq(table)} t set (${keys}) = (select ${keys} from jsonb_populate_record(null::${fq(table)}, $1)), updated_at = now()
@@ -179,21 +272,22 @@ export class Store {
       await tx.query('insert into _potluck.outbox (method, args, t, ids) values ($1, $2, $3, $4)',
         ['update_row', JSON.stringify({ table_name: table, id, data }), table, [id]]);
       return [before, rows[0].r];
-    });
+    }));
     this.#changed(table, [{ event: 'UPDATE', new: row, old }]);
     return row;
   }
 
   async remove(table, id) {
+    this.#touch(table);
     await this.ready;
     this.#table(table);
-    const old = await this.pg.transaction(async (tx) => {
+    const old = await this.#marked(table, () => this.pg.transaction(async (tx) => {
       const before = await this.#ownRow(tx, table, id);
       await tx.query(`delete from ${fq(table)} where id = $1`, [id]);
       await tx.query('insert into _potluck.outbox (method, args, t, ids) values ($1, $2, $3, $4)',
         ['delete_row', JSON.stringify({ table_name: table, id }), table, [id]]);
       return before;
-    });
+    }));
     this.#changed(table, [{ event: 'DELETE', new: {}, old }]);
     return old;
   }
@@ -340,22 +434,22 @@ export class Store {
       // New table, or its columns changed: rebuild it and fetch all its rows (on the first sync the pull
       // brings everything anyway). Writes still waiting for this table are applied again on top.
       const defs = columns.map((c) => `${qi(c.name)} ${TYPES.has(c.type) ? c.type : 'text'}${c.name === 'id' ? ' primary key' : ''}`);
-      await this.pg.transaction(async (tx) => {
+      await this.#marked(name, () => this.pg.transaction(async (tx) => {
         await tx.exec(`create schema if not exists ${qi(name.split('.')[0])}; drop table if exists ${fq(name)}; create table ${fq(name)} (${defs.join(', ')});`);
         // Until its rows have arrived, the stored shape is blank, so a failed fetch is retried next sync.
         await tx.query('insert into _potluck.tables values ($1, $2, $3) on conflict (name) do update set sig = excluded.sig, cols = excluded.cols',
           [name, firstSync ? sig : '', JSON.stringify(columns.map((c) => c.name))]);
-      });
+      }));
       this.columns.set(name, columns.map((c) => c.name));
       if (!firstSync) {
         const { rows: all } = await this.rpc('sync_table', { table_name: name }, { timeout: 30000 });
         await this.#apply(all.map((r) => ({ t: name, id: r.id, row: r })), { skipPending: false });
-        await this.#replayOutbox(name);
+        await this.#marked(name, () => this.#replayOutbox(name));
         await this.pg.query('update _potluck.tables set sig = $2 where name = $1', [name, sig]);
       }
     }
     for (const name of [...this.columns.keys()].filter((n) => !wanted.has(n))) {
-      await this.pg.exec(`drop table if exists ${fq(name)}`);
+      await this.#marked(name, () => this.pg.exec(`drop table if exists ${fq(name)}`));
       await this.pg.query('delete from _potluck.tables where name = $1', [name]);
       this.columns.delete(name);
     }
@@ -402,7 +496,10 @@ export class Store {
   // server's will arrive once those writes are sent.
   async #apply(changes, { skipPending, users = null, cursor = null }) {
     const events = new Map();
-    await this.pg.transaction(async (tx) => {
+    const touched = [...new Set(changes.map((c) => c.t)), ...(users ? ['app.users'] : [])];
+    const mark = () => touched.forEach((t) => this.#touch(t));
+    mark();
+    try { await this.pg.transaction(async (tx) => {
       let pending = new Set();
       if (skipPending) {
         const { rows } = await tx.query('select t, ids from _potluck.outbox');
@@ -438,7 +535,7 @@ export class Store {
         await tx.query('insert into app.users select * from jsonb_populate_recordset(null::app.users, $1)', [JSON.stringify(users)]);
       }
       if (cursor !== null) await this.#setMeta(tx, 'cursor', cursor);
-    });
+    }); } finally { mark(); }
     for (const [table, list] of events) this.#dispatch(table, list, true);
   }
 
@@ -485,6 +582,9 @@ export class Store {
     this.channel.close();
     try { await this.ready; await this.pg.close(); } catch {}
     await new Promise((ok) => { const r = indexedDB.deleteDatabase(`/pglite/potluck-${this.uid}`); r.onsuccess = r.onerror = r.onblocked = () => ok(); });
+    this.wiped = true;
+    await this.keeping;
+    await caches.delete(this.#resultsName());
     await caches.delete(`potluck-guis-${this.uid}`);
     await caches.delete(`potluck-files2-${this.uid}`);
     for (const k of Object.keys(localStorage)) if (k.startsWith('potluck:') && k.includes(this.uid)) localStorage.removeItem(k);

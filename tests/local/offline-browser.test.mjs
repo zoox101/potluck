@@ -436,13 +436,96 @@ test('the installed app reopens where it was left', async () => {
   await p.close();
 });
 
+// Reopen the app in a new page whose device database never starts (its worker script hangs).
+async function reopenWithoutDatabase(run) {
+  await page.close();
+  page = await context.newPage();
+  page.on('pageerror', (err) => errors.push(err.message));
+  await page.addInitScript(() => {
+    if (window !== top) return;
+    const Real = window.Worker;
+    window.Worker = class extends Real { constructor() { super(URL.createObjectURL(new Blob([''], { type: 'text/javascript' }))); } };
+  });
+  await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
+  await page.waitForFunction(() => document.querySelector('iframe'));
+  try { await run(); } finally {
+    await page.close();
+    page = await context.newPage();
+    page.on('pageerror', (err) => errors.push(err.message));
+  }
+}
+
+test('apps show their last results before the device database has started', async () => {
+  await context.setOffline(false);
+  await page.goto('about:blank'); // a fresh start, not just a new place in the open page
+  await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
+  await page.waitForFunction(() => document.querySelector('iframe'));
+  await appFrame().waitForSelector('#notes li');
+  await syncNow();
+  const shown = await notes();
+  await page.waitForTimeout(500);
+  await reopenWithoutDatabase(async () => {
+    await appFrame().waitForSelector('#notes li', { timeout: 5000 });
+    assert.deepEqual(await notes(), shown);
+    // Something not asked before has no kept result: it waits for the database.
+    const waits = (sql) => appFrame().evaluate((q) => Promise.race([db.query(q).then(() => 'answered'), new Promise((ok) => setTimeout(() => ok('waits'), 700))]), sql);
+    assert.equal(await waits('select count(*) from alex.notes'), 'waits');
+    // A write that was asked for, even if it isn't done, stops the old rows from being shown as current.
+    await appFrame().evaluate(() => { db.insert('alex.notes', { text: 'never written' }).catch(() => {}); });
+    assert.equal(await waits('select n.id, n.text, u.username from alex.notes n join app.users u on u.id = n.owned_by order by n.id'), 'waits');
+  });
+});
+
+test('kept results are never older than the device copy', async () => {
+  const open = async () => {
+    await page.goto('about:blank');
+    await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
+    await page.waitForFunction(() => document.querySelector('iframe'));
+    await appFrame().waitForSelector('#notes li');
+  };
+  await open();
+  // A change nobody queries again afterwards (the app's reload is switched off): no result is kept for it.
+  await appFrame().evaluate(() => { load = () => {}; });
+  await appFrame().evaluate(async () => { db.query = () => new Promise(() => {}); await db.insert('alex.notes', { text: 'after the last query' }); });
+  await reopenWithoutDatabase(async () => {
+    await page.waitForTimeout(1000);
+    assert.deepEqual(await notes(), [], 'the outdated result is not shown');
+  });
+  await open();
+  assert.ok((await notes()).includes('after the last query (alex)'));
+
+  // Results that depend on the time are not kept, whatever tables they read.
+  await appFrame().evaluate(() => db.query('select now() as t, count(*) from alex.notes'));
+  await page.waitForTimeout(300);
+  const texts = await page.evaluate(async () => {
+    const name = (await caches.keys()).find((k) => k.startsWith('potluck-results-'));
+    const cache = await caches.open(name);
+    return Promise.all((await cache.keys()).map(async (k) => (await (await cache.match(k)).json()).text));
+  });
+  assert.ok(texts.length > 0);
+  assert.ok(!texts.some((t) => t.includes('now()')));
+
+  // Should a wrong result ever be kept, the app is told to reload once the database is up.
+  await page.evaluate(async () => {
+    const name = (await caches.keys()).find((k) => k.startsWith('potluck-results-'));
+    const cache = await caches.open(name);
+    for (const k of await cache.keys()) {
+      const kept = await (await cache.match(k)).json();
+      if (kept.text.includes('n.text')) await cache.put(k, new Response(JSON.stringify({ ...kept, rows: [{ id: 1, text: 'wrong', username: 'alex' }] })));
+    }
+  });
+  await open();
+  await appFrame().waitForFunction(() => document.querySelectorAll('#notes li').length > 1);
+  assert.ok((await notes()).includes('after the last query (alex)'));
+});
+
 test('signing out deletes the device copy', async () => {
   await page.goto(`${servers.webUrl}/#/settings`);
   await page.click('#out');
   await page.waitForSelector('text=View dashboard');
   const left = await page.evaluate(async () => ({
     dbs: (await indexedDB.databases()).map((d) => d.name).filter((n) => n.includes('potluck')),
-    caches: (await caches.keys()).filter((k) => k.startsWith('potluck-guis') || k.startsWith('potluck-files')),
+    caches: (await caches.keys()).filter((k) => /^potluck-(guis|files|results)/.test(k)),
     keys: Object.keys(localStorage).filter((k) => k.startsWith('potluck:') || k.startsWith('sb-')),
   }));
   assert.deepEqual(left, { dbs: [], caches: [], keys: [] });

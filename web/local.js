@@ -67,6 +67,7 @@ export class Store {
     };
     this.opened = false;
     this.keeping = Promise.resolve(); // kept results are written one at a time
+    this.written = new Set(); // tables this page has written to
     this.keptAs = new Map(); // query -> the table marks its kept result was stored with
     this.checking = Promise.resolve();
     this.ready = this.#open().then(() => { this.opened = true; });
@@ -117,10 +118,12 @@ export class Store {
   // describe() as last synced (the device has no other source for it).
   describe() { return this.info && { me: this.info.me, tables: this.info.tables, guis: this.info.guis, help: this.info.help }; }
 
-  async query(sql) {
+  // With `early`, while the database is starting, the last result will do even if its tables have changed since
+  // (but not after a write to them from this page): the app hears of any difference through its subscriptions.
+  async query(sql, { early = false } = {}) {
     const text = String(sql ?? '').trim().replace(/[;\s]+$/, '');
     if (!this.opened) {
-      const kept = await this.#keptResult(text).catch(() => null);
+      const kept = await this.#keptResult(text, early).catch(() => null);
       if (kept) { this.#check(text, kept); return kept.rows; }
     }
     return this.#run(text);
@@ -163,12 +166,14 @@ export class Store {
     return new URL(`potluck-cache/${this.uid}/result/${hex}`, location.href).href;
   }
 
-  async #keptResult(text) {
+  async #keptResult(text, early) {
     const hit = await (await caches.open(this.#resultsName())).match(await this.#resultKey(text));
     if (!hit) return null;
     const kept = await hit.json();
-    const same = JSON.stringify(this.#marks(Object.keys(kept.marks))) === JSON.stringify(kept.marks);
-    return kept.text === text && same ? kept : null;
+    if (kept.text !== text) return null;
+    const tables = Object.keys(kept.marks);
+    kept.current = JSON.stringify(this.#marks(tables)) === JSON.stringify(kept.marks);
+    return kept.current || (early && !tables.some((t) => this.written.has(t))) ? kept : null;
   }
 
   #keepResult(text, tables, marks, rows) {
@@ -187,15 +192,16 @@ export class Store {
   }
 
   // Once the database is up, make sure a kept result was right (a phone can stop the page between a change
-  // and its mark). If it wasn't, subscribers reload.
+  // and its mark), or still is (`early`). If it isn't, subscribers reload.
   #check(text, kept) {
-    const before = JSON.stringify(kept.rows), marks = JSON.stringify(kept.marks);
+    const before = JSON.stringify(kept.rows), tables = Object.keys(kept.marks), marks = JSON.stringify(this.#marks(tables));
     this.checking = this.checking.then(async () => {
       const now = JSON.stringify(await this.#run(text));
-      const tables = Object.keys(kept.marks);
       // Changed in the meantime: subscribers have heard already.
       if (now !== before && JSON.stringify(this.#marks(tables)) === marks) {
-        for (const t of tables) { this.#touch(t); this.#dispatch(t, [{ event: 'SYNC', new: null, old: null }], false); }
+        // A result that passed for current was wrong, so others kept with the same marks may be too.
+        if (kept.current) for (const t of tables) this.#touch(t);
+        for (const t of tables) { this.#dispatch(t, [{ event: 'SYNC', new: null, old: null }], false); }
       }
     }).catch(() => {});
   }
@@ -224,6 +230,8 @@ export class Store {
     return (await this.#insert(table, rows, 'insert_rows')).length;
   }
 
+  #writing(table) { this.written.add(table); this.#touch(table); }
+
   // Mark a table as changed when a write to it is asked for, and again when it's done.
   async #marked(table, write) {
     this.#touch(table);
@@ -231,7 +239,7 @@ export class Store {
   }
 
   async #insert(table, rows, method) {
-    this.#touch(table);
+    this.#writing(table);
     await this.ready;
     const cols = this.#table(table);
     if (!Array.isArray(rows)) throw new Error('rows must be an array of objects');
@@ -259,7 +267,7 @@ export class Store {
   }
 
   async update(table, id, data) {
-    this.#touch(table);
+    this.#writing(table);
     await this.ready;
     const cols = this.#table(table);
     this.#checkData(data, cols, false);
@@ -278,7 +286,7 @@ export class Store {
   }
 
   async remove(table, id) {
-    this.#touch(table);
+    this.#writing(table);
     await this.ready;
     this.#table(table);
     const old = await this.#marked(table, () => this.pg.transaction(async (tx) => {
@@ -483,7 +491,8 @@ export class Store {
       const users = JSON.stringify(res.users ?? null);
       const usersKey = `potluck:users:${this.uid}`;
       if (res.changes.length || res.seq !== cursor || users !== localStorage.getItem(usersKey)) {
-        await this.#apply(res.changes, { skipPending: true, users: res.users, cursor: res.seq });
+        // The member list only when it's different: writing it makes every kept result that names a member outdated.
+        await this.#apply(res.changes, { skipPending: true, users: users === localStorage.getItem(usersKey) ? null : res.users, cursor: res.seq });
         localStorage.setItem(usersKey, users);
       }
       cursor = res.seq;

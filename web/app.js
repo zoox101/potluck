@@ -565,7 +565,7 @@ async function renderGui(id, turn, path) {
 }
 
 // An app that calls db.keepScreen opens on a picture of how it last looked: its HTML without scripts, in a frame
-// of its own over the app, until the app has drawn itself. It can be read and scrolled; taps do nothing.
+// of its own over the app, until the app has drawn itself. It can be read and scrolled, and the last tap on it is passed on to the app.
 async function savedScreen(id, version, path) {
   let place = path;
   try { place = decodeURIComponent(path); } catch {}
@@ -581,9 +581,14 @@ async function savedScreen(id, version, path) {
   const nonce = crypto.randomUUID();
   const script = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'"><script nonce="${nonce}">(() => {
     const kept = ${JSON.stringify(screen.scroll).replace(/</g, '\\u003c')};
-    let used = false;
+    let used = false, tap = null;
     for (const type of ['touchmove', 'wheel', 'mousedown']) addEventListener(type, () => { used = true; }, { passive: true, capture: true });
-    addEventListener('click', (e) => e.preventDefault(), true);
+    addEventListener('click', (e) => {
+      e.preventDefault();
+      const el = e.target.closest('a, button, summary, label, input, [role="button"]') || e.target;
+      tap = { x: e.clientX, y: e.clientY, at: [scrollX, scrollY], tag: el.tagName, text: el.textContent };
+      el.animate?.([{ opacity: 1 }, { opacity: 0.5 }, { opacity: 1 }], { duration: 900, iterations: 8 }); // heard, on its way
+    }, true);
     const place = () => {
       if (used) return;
       scrollTo({ left: kept.x, top: kept.y, behavior: 'instant' });
@@ -599,7 +604,8 @@ async function savedScreen(id, version, path) {
       if (e.source !== parent) return;
       const els = {};
       document.querySelectorAll('[id]').forEach((el) => { if (el.scrollLeft || el.scrollTop) els[el.id] = [el.scrollLeft, el.scrollTop]; });
-      parent.postMessage({ type: 'scrolled', scroll: used ? { x: scrollX, y: scrollY, els } : null }, '*');
+      parent.postMessage({ type: 'scrolled', scroll: used ? { x: scrollX, y: scrollY, els } : null,
+        tap: tap && tap.at[0] === scrollX && tap.at[1] === scrollY ? tap : null }, '*');
     });
   })();<\/script>`;
   frame.srcdoc = '<!doctype html>' + screen.html.replace(/<head[^>]*>/i, (m) => m + script);
@@ -610,7 +616,7 @@ async function savedScreen(id, version, path) {
   return {
     frame,
     drawn: heard('drawn', 700),
-    scrolled: () => { const answer = heard('scrolled', 150); frame.contentWindow?.postMessage('scrolled?', '*'); return answer.then((m) => m?.scroll ?? null); },
+    scrolled: () => { const answer = heard('scrolled', 150); frame.contentWindow?.postMessage('scrolled?', '*'); return answer.then((m) => m ?? {}); },
     remove: () => { removeEventListener('message', onMessage); frame.remove(); },
   };
 }
@@ -626,8 +632,8 @@ function watchScreen(frame, id, version, saved) {
     const m = e.data || {};
     if (m.type === 'screen-ready' && saved && !swapping) {
       swapping = true;
-      const scroll = await saved.scrolled();
-      frame.contentWindow?.postMessage({ type: 'screen-show', scroll }, '*');
+      const { scroll, tap } = await saved.scrolled();
+      frame.contentWindow?.postMessage({ type: 'screen-show', scroll, tap }, '*');
       setTimeout(() => saved.remove(), 600);
     }
     if (m.type === 'screen-shown') saved?.remove();
@@ -787,7 +793,7 @@ async function handle(s, method, args) {
   if (!ALLOWED.has(method)) throw new Error(`Unknown method ${method}`);
   if (s.failed) return method === 'sync_now' ? s.status : rpc(method, args); // no device database (e.g. storage blocked): straight to the server
   switch (method) {
-    case 'query': return localQuery(s, args.sql);
+    case 'query': return localQuery(s, args.sql, !!args.early);
     case 'insert_row': return s.insert(args.table_name, args.data);
     case 'insert_rows': return s.insertRows(args.table_name, args.rows);
     case 'update_row': return s.update(args.table_name, args.id, args.data);
@@ -807,9 +813,9 @@ async function handle(s, method, args) {
 
 // SQL runs on the device. A query that needs something the device doesn't have (a table outside the
 // member tables, say app.guis) goes to the server when there's a connection.
-async function localQuery(s, sql) {
+async function localQuery(s, sql, early) {
   try {
-    return await s.query(sql);
+    return await s.query(sql, { early });
   } catch (err) {
     if (!['42P01', '42883', '3F000'].includes(err.code)) throw err;
     try { return await rpc('query', { sql }); } catch (e2) { throw isOffline(e2) ? err : e2; }

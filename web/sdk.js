@@ -15,7 +15,7 @@ export const SDK = `<script>
     }
     if (m.type === 'change' && subs[m.sub]) subs[m.sub](m.payload);
     if (m.type === 'geo' && geo[m.sub]) { const [ok, fail] = geo[m.sub]; m.error ? fail?.(new Error(m.error)) : ok(m.position); }
-    if (m.type === 'screen-show') showScreen(m.scroll);
+    if (m.type === 'screen-show') showScreen(m.scroll, m.tap);
     if (m.type === 'sync') { syncStatus = m.status; syncFns.forEach((fn) => { try { fn(m.status); } catch (err) { console.error(err); } }); }
   });
   const call = (method, args = {}) => new Promise((resolve, reject) => {
@@ -66,7 +66,9 @@ export const SDK = `<script>
   // Fonts are inlined in the styles, and slow to read in: leave out those the page hasn't used. document.fonts
   // lists the @font-face rules in the order they are written; if that doesn't add up, keep them all.
   const dropUnusedFonts = (root) => {
-    const rule = /@font-face\\s*\\{[^}]*\\}/g, styles = [...root.querySelectorAll('style')];
+    const rule = /@font-face\\s*\\{[^}]*\\}/g, all = [...root.querySelectorAll('style')];
+    const applies = (el) => !el.media || matchMedia(el.media).matches;
+    const styles = all.filter(applies);
     const rules = styles.flatMap((el) => el.textContent.match(rule) || []), faces = [...document.fonts];
     const bare = (family) => family.trim().replace(/^["']|["']$/g, '');
     if (!rules.every((r, i) => faces[i] && bare(r.match(/font-family\\s*:([^;}]+)/)?.[1] || '') === bare(faces[i].family))) return;
@@ -75,6 +77,7 @@ export const SDK = `<script>
     const used = rules.filter((r, i) => faces[i].status !== 'unloaded');
     const weights = {};
     for (const r of used) if (weight.test(r)) (weights[r.replace(weight, '')] ||= []).push(+r.match(weight)[1]);
+    for (const el of all) if (!applies(el)) el.textContent = el.textContent.replace(rule, '');
     let i = 0;
     const done = new Set();
     for (const el of styles) {
@@ -104,12 +107,18 @@ export const SDK = `<script>
     }, 500);
   };
   // The shell is about to take the saved screen away: be where the person scrolled it to, drawn, then say so.
-  const showScreen = (scroll) => {
+  // A tap they made on it is done here, if the same thing is in the same spot.
+  const showScreen = (scroll, tap) => {
     if (scroll) {
       scrollTo({ left: scroll.x, top: scroll.y, behavior: 'instant' });
       for (const [id, [left, top]] of Object.entries(scroll.els)) document.getElementById(id)?.scrollTo({ left, top, behavior: 'instant' });
     }
-    requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage({ type: 'screen-shown' }, '*')));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      parent.postMessage({ type: 'screen-shown' }, '*');
+      const el = tap && document.elementFromPoint(tap.x, tap.y);
+      const target = el?.closest('a, button, summary, label, input, [role="button"]') || el;
+      if (target && target.tagName === tap.tag && target.textContent === tap.text) { touchedAt = Date.now(); el.click(); }
+    }));
   };
   window.db = {
     call,
@@ -119,7 +128,9 @@ export const SDK = `<script>
     path: '', // what followed the id in the link that opened this app, e.g. 'Taipei' (set by the shell)
     setPath: (path) => parent.postMessage({ type: 'path', path: String(path ?? '') }, '*'),
     back: () => parent.postMessage({ type: 'back' }, '*'),
-    query: (sql) => call('query', { sql }),
+    // {early: true}: while the site is starting, take the last result this device has, even if it may be outdated.
+    // Subscribe to the tables and query again on a change, which is how the page hears that it was.
+    query: (sql, opts) => call('query', opts?.early ? { sql, early: true } : { sql }),
     insert: (table_name, data) => call('insert_row', { table_name, data }),
     update: (table_name, id, data) => call('update_row', { table_name, id, data }),
     remove: (table_name, id) => call('delete_row', { table_name, id }),

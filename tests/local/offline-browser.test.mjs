@@ -437,7 +437,7 @@ test('the installed app reopens where it was left', async () => {
 });
 
 // Reopen the app in a new page whose device database never starts (its worker script hangs).
-async function reopenWithoutDatabase(run) {
+async function reopenWithoutDatabase(run, gui = guiId) {
   await page.close();
   page = await context.newPage();
   page.on('pageerror', (err) => errors.push(err.message));
@@ -446,7 +446,7 @@ async function reopenWithoutDatabase(run) {
     const Real = window.Worker;
     window.Worker = class extends Real { constructor() { super(URL.createObjectURL(new Blob([''], { type: 'text/javascript' }))); } };
   });
-  await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
+  await page.goto(`${servers.webUrl}/#/gui/${gui}`);
   await page.waitForFunction(() => document.querySelector('iframe'));
   try { await run(); } finally {
     await page.close();
@@ -559,6 +559,50 @@ test('an app that keeps its screen opens on it, then takes over where it was scr
   await page.goto(`${servers.webUrl}/#/gui/${id}/elsewhere`);
   await live().locator('p').first().waitFor();
   assert.equal(await page.locator('iframe.screen').count(), 0);
+});
+
+test('a kept screen gives way without the device database, and passes on a tap', async () => {
+  const code = `<!doctype html><html><body><button onclick="window.tapped = (window.tapped || 0) + 1">Press me</button><ul id="notes"></ul><script>
+    const sql = 'select n.id, n.text, u.username from alex.notes n join app.users u on u.id = n.owned_by order by n.id desc';
+    const load = () => db.query(sql, { early: true }).then(async (rows) => {
+      await new Promise((ok) => setTimeout(ok, 1200));
+      document.getElementById('notes').innerHTML = rows.map((r) => '<li>' + r.text + '</li>').join('');
+      db.keepScreen();
+    });
+    db.subscribe('alex.notes', load);
+    load();
+  <\/script></body></html>`;
+  const { id } = await db.call('create_gui', { name: 'Early', code, reads: ['alex.notes'], icon: 'list' }, { user: alex });
+  await page.goto('about:blank');
+  await page.goto(`${servers.webUrl}/#/`);
+  await syncNow();
+  const app = async () => (await page.locator('iframe:not(.screen)').elementHandle()).contentFrame();
+  const usersMark = () => page.evaluate((uid) => localStorage.getItem(`potluck:mark:${uid}:app.users`), alex.id);
+  await page.goto(`${servers.webUrl}/#/gui/${id}`);
+  await page.frameLocator('iframe').locator('li').first().waitFor();
+  await page.waitForTimeout(1000);
+  // Someone else's change arrives while the app is closed: its kept result is outdated.
+  await page.goto(`${servers.webUrl}/#/`);
+  const mark = await usersMark();
+  await db.call('insert_row', { table_name: 'alex.notes', data: { text: 'while closed' } }, { user: alex });
+  await syncNow();
+  assert.equal(await usersMark(), mark, 'the member list did not change');
+  await reopenWithoutDatabase(async () => {
+    await page.frameLocator('iframe.screen').locator('button').click();
+    await page.waitForFunction(() => !document.querySelector('iframe.screen'), null, { timeout: 5000 });
+    const frame = await app();
+    await frame.waitForFunction(() => window.tapped === 1);
+    assert.ok(await frame.locator('li').count() > 0);
+    // Without early, or after writing, only the database will do.
+    const waits = (opts) => frame.evaluate((o) => Promise.race([db.query(sql, o).then(() => 'answered'), new Promise((ok) => setTimeout(() => ok('waits'), 700))]), opts);
+    assert.equal(await waits({ early: true }), 'answered');
+    assert.equal(await waits(), 'waits');
+    await frame.evaluate(() => { db.insert('alex.notes', { text: 'never written either' }).catch(() => {}); });
+    assert.equal(await waits({ early: true }), 'waits');
+  }, id);
+  // With the database, the outdated rows are replaced by themselves.
+  await page.goto(`${servers.webUrl}/#/gui/${id}`);
+  await (await app()).waitForFunction(() => document.querySelector('li')?.textContent === 'while closed', null, { timeout: 15000 });
 });
 
 test('signing out deletes the device copy', async () => {

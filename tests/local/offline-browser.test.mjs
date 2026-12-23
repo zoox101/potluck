@@ -18,13 +18,10 @@ const APP = `<!doctype html><html><head>
 <p id="lib"></p><ul id="notes"></ul><p id="sync"></p>
 <script>
   document.getElementById('lib').textContent = 'lib:' + (window.fakeLib || 'missing') + ':' + getComputedStyle(document.body).getPropertyValue('--fake').trim();
-  async function load() {
-    const rows = await db.query('select n.id, n.text, u.username from alex.notes n join app.users u on u.id = n.owned_by order by n.id');
-    document.getElementById('notes').innerHTML = rows.map((r) => '<li>' + r.text + ' (' + r.username + ')</li>').join('');
-  }
-  db.subscribe('alex.notes', load);
+  db.live({ notes: 'alex.notes' }, ({ notes }) => {
+    document.getElementById('notes').innerHTML = notes.map((r) => '<li>' + r.text + ' (' + r._by + ')</li>').join('');
+  });
   db.sync.on((s) => { document.getElementById('sync').textContent = s.state + ':' + s.pending; });
-  load();
 </script></body></html>`;
 
 let db, servers, cdn, browser, context, page, alex, sam, guiId;
@@ -306,7 +303,7 @@ test('a write the server refuses is undone and reported', async () => {
   await syncNow();
   await page.waitForSelector('.toast');
   assert.match(await page.locator('.toast').first().textContent(), /alex\.tasks couldn't be saved and was undone/);
-  assert.deepEqual(await appFrame().evaluate(() => db.query('select * from alex.tasks')), []);
+  assert.deepEqual(await appFrame().evaluate(() => db.rows('alex.tasks')), []);
   assert.equal(await syncState(), 'ok');
 });
 
@@ -329,14 +326,14 @@ test('routine syncing leaves the top bar still', async () => {
 });
 
 test('other people\'s rows cannot be changed, even offline', async () => {
-  const [{ id }] = await appFrame().evaluate(() => db.query("select id from alex.notes where text = 'from sam'"));
+  const [{ id }] = await appFrame().evaluate(() => db.rows('alex.notes', { where: { text: 'from sam' } }));
   await assert.rejects(appFrame().evaluate((rid) => db.update('alex.notes', rid, { text: 'mine now' }), id), /not yours/);
 });
 
 test('in a table shared for editing, other people\'s rows can be changed, offline too', async () => {
   await db.call('set_table_options', { table_name: 'alex.notes', shared: true, history: true }, { user: alex });
   await syncNow(); // the device learns the table's settings
-  const [{ id }] = await appFrame().evaluate(() => db.query("select id from alex.notes where text = 'from sam'"));
+  const [{ id }] = await appFrame().evaluate(() => db.rows('alex.notes', { where: { text: 'from sam' } }));
   const row = await appFrame().evaluate((rid) => db.update('alex.notes', rid, { text: 'edited by alex' }), id);
   assert.equal(row.text, 'edited by alex');
   await syncNow();
@@ -352,7 +349,8 @@ test('a table changed on the server is rebuilt on the device', async () => {
   await db.call('add_column', { table_name: 'alex.notes', column_spec: { name: 'stars', type: 'integer' } }, { user: alex });
   await db.pool.query(`update alex.notes set stars = 5 where text = 'first'`);
   await syncNow();
-  assert.deepEqual(await appFrame().evaluate(() => db.query("select stars from alex.notes where text = 'first'")), [{ stars: 5 }]);
+  const [row] = await appFrame().evaluate(() => db.rows('alex.notes', { where: { text: 'first' } }));
+  assert.equal(row.stars, 5);
 });
 
 test('a new deploy takes over on the next visit, not mid-visit', async () => {
@@ -436,173 +434,109 @@ test('the installed app reopens where it was left', async () => {
   await p.close();
 });
 
-// Reopen the app in a new page whose device database never starts (its worker script hangs).
-async function reopenWithoutDatabase(run, gui = guiId) {
+// Open the app on a fresh page, with `before` run in the shell's page first.
+async function reopen(before = null, arg = undefined) {
   await page.close();
   page = await context.newPage();
   page.on('pageerror', (err) => errors.push(err.message));
-  await page.addInitScript(() => {
-    if (window !== top) return;
-    const Real = window.Worker;
-    window.Worker = class extends Real { constructor() { super(URL.createObjectURL(new Blob([''], { type: 'text/javascript' }))); } };
-  });
-  await page.goto(`${servers.webUrl}/#/gui/${gui}`);
-  await page.waitForFunction(() => document.querySelector('iframe'));
-  try { await run(); } finally {
-    await page.close();
-    page = await context.newPage();
-    page.on('pageerror', (err) => errors.push(err.message));
-  }
-}
-
-test('apps show their last results before the device database has started', async () => {
-  await context.setOffline(false);
-  await page.goto('about:blank'); // a fresh start, not just a new place in the open page
+  if (before) await page.addInitScript(before, arg);
   await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
   await page.waitForFunction(() => document.querySelector('iframe'));
   await appFrame().waitForSelector('#notes li');
-  await syncNow();
-  const shown = await notes();
-  await page.waitForTimeout(500);
-  await reopenWithoutDatabase(async () => {
-    await appFrame().waitForSelector('#notes li', { timeout: 5000 });
-    assert.deepEqual(await notes(), shown);
-    // Something not asked before has no kept result: it waits for the database.
-    const waits = (sql) => appFrame().evaluate((q) => Promise.race([db.query(q).then(() => 'answered'), new Promise((ok) => setTimeout(() => ok('waits'), 700))]), sql);
-    assert.equal(await waits('select count(*) from alex.notes'), 'waits');
-    // A write that was asked for, even if it isn't done, stops the old rows from being shown as current.
-    await appFrame().evaluate(() => { db.insert('alex.notes', { text: 'never written' }).catch(() => {}); });
-    assert.equal(await waits('select n.id, n.text, u.username from alex.notes n join app.users u on u.id = n.owned_by order by n.id'), 'waits');
-  });
-});
+}
+const inApp = (fn, arg) => appFrame().evaluate(fn, arg);
 
-test('kept results are never older than the device copy', async () => {
-  const open = async () => {
-    await page.goto('about:blank');
-    await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
-    await page.waitForFunction(() => document.querySelector('iframe'));
-    await appFrame().waitForSelector('#notes li');
+test('rows: filtered, sorted and newest per key, as the server\'s SQL would', async () => {
+  await db.call('create_table', { name: 'plan', columns: [{ name: 'day', type: 'date' }, { name: 'n', type: 'numeric' }, { name: 'who', type: 'text' }, { name: 'info', type: 'jsonb' }, { name: 'ok', type: 'boolean' }] }, { user: alex });
+  const some = [['2026-12-20', 2, 'b'], ['2026-12-20', 10, 'a'], ['2026-12-19', null, 'c'], ['2026-12-21', 1.5, null], ['2026-12-19', 3, 'a'], [null, 2, 'B']];
+  for (const [day, n, who] of some) await db.call('insert_row', { table_name: 'alex.plan', data: { day, n, who, info: { day, list: [n] }, ok: n > 2 } }, { user: who === 'a' ? sam : alex });
+  await reopen();
+  await syncNow();
+  const same = async (options, sql) => {
+    const mine = (await inApp((o) => db.rows('alex.plan', o), options)).map(({ _by, ...row }) => row);
+    assert.deepEqual(mine, await db.call('query', { sql }, { user: alex }));
   };
-  await open();
-  // A change nobody queries again afterwards (the app's reload is switched off): no result is kept for it.
-  await appFrame().evaluate(() => { load = () => {}; });
-  await appFrame().evaluate(async () => { db.query = () => new Promise(() => {}); await db.insert('alex.notes', { text: 'after the last query' }); });
-  await reopenWithoutDatabase(async () => {
-    await page.waitForTimeout(1000);
-    assert.deepEqual(await notes(), [], 'the outdated result is not shown');
-  });
-  await open();
-  assert.ok((await notes()).includes('after the last query (alex)'));
-
-  // Results that depend on the time are not kept, whatever tables they read.
-  await appFrame().evaluate(() => db.query('select now() as t, count(*) from alex.notes'));
-  await page.waitForTimeout(300);
-  const texts = await page.evaluate(async () => {
-    const name = (await caches.keys()).find((k) => k.startsWith('potluck-results-'));
-    const cache = await caches.open(name);
-    return Promise.all((await cache.keys()).map(async (k) => (await (await cache.match(k)).json()).text));
-  });
-  assert.ok(texts.length > 0);
-  assert.ok(!texts.some((t) => t.includes('now()')));
-
-  // Should a wrong result ever be kept, the app is told to reload once the database is up.
-  await page.evaluate(async () => {
-    const name = (await caches.keys()).find((k) => k.startsWith('potluck-results-'));
-    const cache = await caches.open(name);
-    for (const k of await cache.keys()) {
-      const kept = await (await cache.match(k)).json();
-      if (kept.text.includes('n.text')) await cache.put(k, new Response(JSON.stringify({ ...kept, rows: [{ id: 1, text: 'wrong', username: 'alex' }] })));
-    }
-  });
-  await open();
-  await appFrame().waitForFunction(() => document.querySelectorAll('#notes li').length > 1);
-  assert.ok((await notes()).includes('after the last query (alex)'));
+  await same({}, 'select * from alex.plan order by id');
+  await same({ sort: ['n', 'who'] }, 'select * from alex.plan order by n, who collate "C", id');
+  await same({ sort: ['-day', 'n'], limit: 4 }, 'select * from alex.plan order by day desc nulls last, n, id limit 4');
+  await same({ where: { who: ['a', null], day: '2026-12-20' } }, `select * from alex.plan where who = 'a' and day = '2026-12-20'`);
+  await same({ latest: 'day', sort: 'day' }, 'select * from (select distinct on (day) * from alex.plan order by day, id desc) q order by day');
+  assert.deepEqual((await inApp(() => db.rows('alex.plan', { sort: 'id' }))).map((r) => r._by), ['alex', 'sam', 'alex', 'alex', 'sam', 'alex']);
+  assert.deepEqual((await inApp(() => db.users())).map((u) => u.username).filter((n) => n !== 'will').sort(), ['alex', 'sam']); // will: the feedback table's owner
+  await assert.rejects(inApp(() => db.rows('alex.nothing')), /There is no table alex\.nothing/);
+  await assert.rejects(inApp(() => db.insert('alex.plan', { n: 'many' })), /n must be a number/);
+  await assert.rejects(inApp(() => db.insert('alex.plan', { nope: 1 })), /column "nope" does not exist/);
 });
 
-test('an app that keeps its screen opens on it, then takes over where it was scrolled to', async () => {
-  const code = `<!doctype html><html><head><style>p{height:200px;margin:0}</style></head><body onclick="document.title='tapped'"><div id="out"></div><script>
-    window.ran = true;
-    db.query('select text from alex.notes order by id').then(async (rows) => {
-      if (window.name !== 'x') await new Promise((ok) => setTimeout(ok, 1500));
-      document.getElementById('out').innerHTML = Array.from({ length: 30 }, (_, i) => '<p>line ' + i + ' of ' + rows[0].text + '</p>').join('');
-      db.keepScreen();
-    });
-  <\/script></body></html>`;
-  const { id } = await db.call('create_gui', { name: 'Long', code: code.replace('<\\/script>', '</script>'), reads: ['alex.notes'], icon: 'list' }, { user: alex });
-  await page.goto('about:blank');
-  await page.goto(`${servers.webUrl}/#/`);
+test('quick edits to one row add up, here and on the server', async () => {
+  const row = await inApp(async () => {
+    const made = await db.insert('alex.plan', { who: 'me' });
+    await Promise.all([db.update('alex.plan', made.id, { n: '7' }), db.update('alex.plan', made.id, { day: '2026-12-25' }), db.update('alex.plan', made.id, { ok: true })]);
+    return (await db.rows('alex.plan', { where: { id: made.id } }))[0];
+  });
+  assert.deepEqual([row.who, row.n, row.day, row.ok, row._by], ['me', 7, '2026-12-25', true, 'alex']);
   await syncNow();
-  const live = () => page.frameLocator('iframe:not(.screen)'), saved = () => page.frameLocator('iframe.screen');
-  await page.goto(`${servers.webUrl}/#/gui/${id}`);
-  await live().locator('p').first().waitFor();
-  assert.equal(await page.locator('iframe.screen').count(), 0, 'nothing kept before the first visit');
-  const kept = () => page.evaluate(async () => { const n = (await caches.keys()).find((k) => k.startsWith('potluck-screens-')); return n ? (await (await caches.open(n)).keys()).length : 0; });
-  for (let i = 0; i < 50 && !(await kept()); i++) await page.waitForTimeout(100);
-  assert.equal(await kept(), 1);
-  await page.goto('about:blank');
-  await page.goto(`${servers.webUrl}/#/gui/${id}`);
-  await saved().locator('p').first().waitFor({ timeout: 1400 });
-  assert.equal(await live().locator('p').count(), 0, 'the app itself has not drawn yet');
-  const frame = await (await page.locator('iframe.screen').elementHandle()).contentFrame();
-  assert.equal(await frame.evaluate(() => window.ran), undefined, "the app's scripts don't run in the picture");
-  await page.mouse.move(300, 300);
-  await page.mouse.wheel(0, 900);
-  await frame.waitForFunction(() => scrollY === 900);
-  await page.waitForFunction(() => !document.querySelector('iframe.screen'));
-  const app = await (await page.locator('iframe').elementHandle()).contentFrame();
-  assert.equal(await app.evaluate(() => scrollY), 900);
-  assert.equal(await app.locator('p').count(), 30);
-  // Leaving at once takes the picture along; another place in the app doesn't use it.
-  await page.goto(`${servers.webUrl}/#/`);
-  await page.waitForSelector('.app-card');
-  assert.equal(await page.locator('iframe').count(), 0);
-  await page.goto(`${servers.webUrl}/#/gui/${id}/elsewhere`);
-  await live().locator('p').first().waitFor();
-  assert.equal(await page.locator('iframe.screen').count(), 0);
+  const { rows: [there] } = await db.pool.query('select who, n::float8 as n, day::text as day, ok from alex.plan where id = $1', [row.id]);
+  assert.deepEqual(there, { who: 'me', n: 7, day: '2026-12-25', ok: true });
+  assert.equal(await syncState(), 'ok');
 });
 
-test('a kept screen gives way without the device database, and passes on a tap', async () => {
-  const code = `<!doctype html><html><body><button onclick="window.tapped = (window.tapped || 0) + 1">Press me</button><ul id="notes"></ul><script>
-    const sql = 'select n.id, n.text, u.username from alex.notes n join app.users u on u.id = n.owned_by order by n.id desc';
-    const load = () => db.query(sql, { early: true }).then(async (rows) => {
-      await new Promise((ok) => setTimeout(ok, 1200));
-      document.getElementById('notes').innerHTML = rows.map((r) => '<li>' + r.text + '</li>').join('');
-      db.keepScreen();
-    });
-    db.subscribe('alex.notes', load);
-    load();
-  <\/script></body></html>`;
-  const { id } = await db.call('create_gui', { name: 'Early', code, reads: ['alex.notes'], icon: 'list' }, { user: alex });
-  await page.goto('about:blank');
-  await page.goto(`${servers.webUrl}/#/`);
+test('SQL runs on the server, sees what was just written here, and keeps its last answer for offline', async () => {
+  const sql = "select count(*)::int as n from alex.notes where text = 'counted'";
+  assert.deepEqual(await inApp(async (q) => { await db.insert('alex.notes', { text: 'counted' }); return db.query(q); }, sql), [{ n: 1 }]);
+  await context.setOffline(true);
+  assert.deepEqual(await inApp((q) => db.query(q), sql), [{ n: 1 }]);
+  await assert.rejects(inApp(() => db.query('select 1 as never_asked')), /Could not reach/);
+  await context.setOffline(false);
   await syncNow();
-  const app = async () => (await page.locator('iframe:not(.screen)').elementHandle()).contentFrame();
-  const usersMark = () => page.evaluate((uid) => localStorage.getItem(`potluck:mark:${uid}:app.users`), alex.id);
-  await page.goto(`${servers.webUrl}/#/gui/${id}`);
-  await page.frameLocator('iframe').locator('li').first().waitFor();
-  await page.waitForTimeout(1000);
-  // Someone else's change arrives while the app is closed: its kept result is outdated.
-  await page.goto(`${servers.webUrl}/#/`);
-  const mark = await usersMark();
-  await db.call('insert_row', { table_name: 'alex.notes', data: { text: 'while closed' } }, { user: alex });
+});
+
+test('storage that iOS cut off is opened again, and nothing is lost', async () => {
+  await reopen();
   await syncNow();
-  assert.equal(await usersMark(), mark, 'the member list did not change');
-  await reopenWithoutDatabase(async () => {
-    await page.frameLocator('iframe.screen').locator('button').click();
-    await page.waitForFunction(() => !document.querySelector('iframe.screen'), null, { timeout: 5000 });
-    const frame = await app();
-    await frame.waitForFunction(() => window.tapped === 1);
-    assert.ok(await frame.locator('li').count() > 0);
-    // Without early, or after writing, only the database will do.
-    const waits = (opts) => frame.evaluate((o) => Promise.race([db.query(sql, o).then(() => 'answered'), new Promise((ok) => setTimeout(() => ok('waits'), 700))]), opts);
-    assert.equal(await waits({ early: true }), 'answered');
-    assert.equal(await waits(), 'waits');
-    await frame.evaluate(() => { db.insert('alex.notes', { text: 'never written either' }).catch(() => {}); });
-    assert.equal(await waits({ early: true }), 'waits');
-  }, id);
-  // With the database, the outdated rows are replaced by themselves.
-  await page.goto(`${servers.webUrl}/#/gui/${id}`);
-  await (await app()).waitForFunction(() => document.querySelector('li')?.textContent === 'while closed', null, { timeout: 15000 });
+  // What a suspended page finds: its connection is dead, and says so only when used.
+  await page.evaluate(() => {
+    const real = IDBDatabase.prototype.transaction;
+    let dead = null;
+    window.cuts = 0;
+    IDBDatabase.prototype.transaction = function (...args) {
+      dead ??= this;
+      if (this === dead) { window.cuts++; throw new DOMException('Connection to Indexed Database server lost. Refresh the page to try again', 'UnknownError'); }
+      return real.apply(this, args);
+    };
+  });
+  await inApp(() => db.insert('alex.notes', { text: 'after the cut' }));
+  assert.ok(await page.evaluate(() => window.cuts) >= 1, 'the old connection was tried');
+  await syncNow();
+  assert.equal(await syncState(), 'ok');
+  assert.equal((await serverNotes()).filter((x) => x === 'after the cut').length, 1);
+  await reopen();
+  assert.ok((await notes()).includes('after the cut (alex)'));
+});
+
+test('with no working storage, reads and writes go to the server until it works again', async () => {
+  await reopen(() => {
+    if (window !== top) return;
+    const real = IDBFactory.prototype.open;
+    window.broken = true;
+    IDBFactory.prototype.open = function (...args) {
+      if (window.broken) throw new DOMException("Attempt to iterate a cursor that doesn't exist", 'UnknownError');
+      return real.apply(this, args);
+    };
+  });
+  const before = await notes();
+  assert.ok(before.includes('after the cut (alex)'));
+  await page.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone === 'error', null, { timeout: 15000 });
+  await inApp(() => db.insert('alex.notes', { text: 'straight there' }));
+  assert.ok((await serverNotes()).includes('straight there'), 'sent at once');
+  await db.call('insert_row', { table_name: 'alex.notes', data: { text: 'from elsewhere' } }, { user: sam });
+  await inApp(() => db.sync.now());
+  await appFrame().waitForFunction(() => document.querySelector('#notes').textContent.includes('from elsewhere (sam)'));
+  await page.evaluate(() => { window.broken = false; });
+  await syncNow();
+  assert.equal(await syncState(), 'ok');
+  await reopen();
+  assert.deepEqual((await notes()).slice(-2), ['straight there (alex)', 'from elsewhere (sam)']);
 });
 
 test('signing out deletes the device copy', async () => {
@@ -611,7 +545,7 @@ test('signing out deletes the device copy', async () => {
   await page.waitForSelector('text=View dashboard');
   const left = await page.evaluate(async () => ({
     dbs: (await indexedDB.databases()).map((d) => d.name).filter((n) => n.includes('potluck')),
-    caches: (await caches.keys()).filter((k) => /^potluck-(guis|files|results|screens)/.test(k)),
+    caches: (await caches.keys()).filter((k) => /^potluck-(guis|files|results)/.test(k)),
     keys: Object.keys(localStorage).filter((k) => k.startsWith('potluck:') || k.startsWith('sb-')),
   }));
   assert.deepEqual(left, { dbs: [], caches: [], keys: [] });

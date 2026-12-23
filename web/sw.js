@@ -3,14 +3,14 @@
 //    cache. A new deploy installs alongside in the background and takes over the next time the site
 //    starts, never mixing files from two versions. (VERSION and ?v=dev are replaced with the commit on
 //    deploy.)
-//  * Libraries from cdn.jsdelivr.net (supabase-js, PGlite, icons) are kept once fetched; their URLs
+//  * Libraries from cdn.jsdelivr.net (supabase-js, icons) are kept once fetched; their URLs
 //    name exact versions, so they never change.
 //  * API calls and everything else go straight to the network.
 // Apps run in sandboxed iframes that this worker can't see; the shell keeps their files (local.js).
 const VERSION = 'dev';
 const SHELL = `potluck-shell-${VERSION}`;
 const CDN = 'potluck-cdn';
-const FILES = ['./', 'app.js?v=dev', 'sdk.js?v=dev', 'local.js?v=dev', 'config.js?v=dev', 'style.css?v=dev', 'pglite-worker.js?v=dev',
+const FILES = ['./', 'app.js?v=dev', 'sdk.js?v=dev', 'local.js?v=dev', 'config.js?v=dev', 'style.css?v=dev',
   'manifest.webmanifest', 'llms.txt', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/favicon-32.png', 'icons/apple-touch-icon.png'];
 const CDN_HOSTS = new Set(['cdn.jsdelivr.net']);
 const DEV = VERSION === 'dev'; // a local copy: always try the network first, so edits show up

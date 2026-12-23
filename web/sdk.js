@@ -1,6 +1,6 @@
 // Injected into every GUI. GUIs run in a sandboxed iframe and reach the database
 // only through `window.db`, which forwards calls to the shell over postMessage.
-// The shell answers from the device copy of the database (local.js), so all of this works offline.
+// The shell answers from the device's copy of the tables (local.js), so all of this works offline, except SQL.
 export const SDK = `<script>
 (() => {
   let n = 0; const pending = {}; const subs = {};
@@ -15,7 +15,6 @@ export const SDK = `<script>
     }
     if (m.type === 'change' && subs[m.sub]) subs[m.sub](m.payload);
     if (m.type === 'geo' && geo[m.sub]) { const [ok, fail] = geo[m.sub]; m.error ? fail?.(new Error(m.error)) : ok(m.position); }
-    if (m.type === 'screen-show') showScreen(m.scroll, m.tap);
     if (m.type === 'sync') { syncStatus = m.status; syncFns.forEach((fn) => { try { fn(m.status); } catch (err) { console.error(err); } }); }
   });
   const call = (method, args = {}) => new Promise((resolve, reject) => {
@@ -59,78 +58,42 @@ export const SDK = `<script>
     parent.postMessage({ type: 'open', hash }, '*');
     if (window.__potluckShell) try { window.open(window.__potluckShell + hash, '_top'); } catch {}
   });
-  // The saved screen (see db.keepScreen). Only the shell's copy leaves the frame: the page as it looks now,
-  // without its scripts, and where it is scrolled to.
-  let screenTimer = 0, touchedAt = 0;
-  for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { touchedAt = Date.now(); }, true);
-  // Fonts are inlined in the styles, and slow to read in: leave out those the page hasn't used. document.fonts
-  // lists the @font-face rules in the order they are written; if that doesn't add up, keep them all.
-  const dropUnusedFonts = (root) => {
-    const rule = /@font-face\\s*\\{[^}]*\\}/g, all = [...root.querySelectorAll('style')];
-    const applies = (el) => !el.media || matchMedia(el.media).matches;
-    const styles = all.filter(applies);
-    const rules = styles.flatMap((el) => el.textContent.match(rule) || []), faces = [...document.fonts];
-    const bare = (family) => family.trim().replace(/^["']|["']$/g, '');
-    if (!rules.every((r, i) => faces[i] && bare(r.match(/font-family\\s*:([^;}]+)/)?.[1] || '') === bare(faces[i].family))) return;
-    // The same file given for several weights is a variable font: once is enough, for the whole range.
-    const weight = /font-weight\\s*:\\s*(\\d+)\\s*(?=[;}])/;
-    const used = rules.filter((r, i) => faces[i].status !== 'unloaded');
-    const weights = {};
-    for (const r of used) if (weight.test(r)) (weights[r.replace(weight, '')] ||= []).push(+r.match(weight)[1]);
-    for (const el of all) if (!applies(el)) el.textContent = el.textContent.replace(rule, '');
-    let i = 0;
-    const done = new Set();
-    for (const el of styles) {
-      el.textContent = el.textContent.replace(rule, (r) => {
-        if (faces[i++].status === 'unloaded') return '';
-        const key = r.replace(weight, ''), all = weights[key];
-        if (!all || all.length < 2) return r;
-        if (done.has(key)) return '';
-        done.add(key);
-        return r.replace(weight, 'font-weight: ' + Math.min(...all) + ' ' + Math.max(...all));
-      });
-    }
-  };
-  const keepScreen = () => {
-    parent.postMessage({ type: 'screen-ready' }, '*');
-    const asked = Date.now();
-    clearTimeout(screenTimer);
-    screenTimer = setTimeout(() => {
-      if (document.hidden || touchedAt >= asked) return; // someone is using the page: not how it opens
-      const root = document.documentElement.cloneNode(true);
-      root.querySelectorAll('script, noscript, iframe, object, embed, base, meta[http-equiv]').forEach((el) => el.remove());
-      root.querySelectorAll('[src^="blob:"]').forEach((el) => el.removeAttribute('src')); // gone with this page
-      dropUnusedFonts(root);
-      const els = {};
-      document.querySelectorAll('[id]').forEach((el) => { if (el.scrollLeft || el.scrollTop) els[el.id] = [el.scrollLeft, el.scrollTop]; });
-      parent.postMessage({ type: 'screen', html: root.outerHTML, scroll: { x: scrollX, y: scrollY, els } }, '*');
-    }, 500);
-  };
-  // The shell is about to take the saved screen away: be where the person scrolled it to, drawn, then say so.
-  // A tap they made on it is done here, if the same thing is in the same spot.
-  const showScreen = (scroll, tap) => {
-    if (scroll) {
-      scrollTo({ left: scroll.x, top: scroll.y, behavior: 'instant' });
-      for (const [id, [left, top]] of Object.entries(scroll.els)) document.getElementById(id)?.scrollTo({ left, top, behavior: 'instant' });
-    }
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      parent.postMessage({ type: 'screen-shown' }, '*');
-      const el = tap && document.elementFromPoint(tap.x, tap.y);
-      const target = el?.closest('a, button, summary, label, input, [role="button"]') || el;
-      if (target && target.tagName === tap.tag && target.textContent === tap.text) { touchedAt = Date.now(); el.click(); }
-    }));
-  };
+  const asPair = (x) => (Array.isArray(x) ? [x[0], x[1] || {}] : [x, {}]);
+  const rowsOf = (wanted) => call('rows', { wanted: Object.fromEntries(Object.entries(wanted).map(([k, v]) => [k, asPair(v)])) });
+  const subscribe = (table, fn) => { const sub = ++n; subs[sub] = fn; parent.postMessage({ type: 'subscribe', sub, table }, '*'); return () => { delete subs[sub]; }; };
   window.db = {
     call,
-    // Call it each time the page has drawn itself fully as it looks on opening. The shell keeps a picture of that
-    // and shows it the next time the page opens, until this is called again.
-    keepScreen,
+    keepScreen() {}, // until December 2026 this kept a picture of the page
     path: '', // what followed the id in the link that opened this app, e.g. 'Taipei' (set by the shell)
     setPath: (path) => parent.postMessage({ type: 'path', path: String(path ?? '') }, '*'),
     back: () => parent.postMessage({ type: 'back' }, '*'),
-    // {early: true}: while the site is starting, take the last result this device has, even if it may be outdated.
-    // Subscribe to the tables and query again on a change, which is how the page hears that it was.
-    query: (sql, opts) => call('query', opts?.early ? { sql, early: true } : { sql }),
+    // Rows of a table from this device, at once: db.rows('will.places', {where: {city: 'Taipei'}, sort: '-id', limit: 20}).
+    // {latest: 'key'} keeps the newest row per value. Every row has its owner's username as _by.
+    rows: (table, options) => rowsOf({ rows: [table, options] }).then((r) => r.rows),
+    // fn({places, votes}) now and after every change to those tables, by anyone:
+    // db.live({places: 'will.places', votes: ['kevin.votes', {latest: ['place_id', 'owned_by']}]}, draw). Returns a stop function.
+    live(wanted, fn) {
+      let stopped = false, busy = false, again = false, timer = 0;
+      const load = async () => {
+        if (busy) { again = true; return; }
+        busy = true;
+        try {
+          const rows = await rowsOf(wanted);
+          if (!stopped) await fn(rows);
+        } catch (err) {
+          console.error('[db.live]', err); // tried again at the next change, or when the tables arrive
+        } finally {
+          busy = false;
+          if (again && !stopped) { again = false; load(); }
+        }
+      };
+      const stops = [...new Set(Object.values(wanted).map((w) => asPair(w)[0]))].map((table) => subscribe(table, () => { clearTimeout(timer); timer = setTimeout(load, 30); }));
+      load();
+      return () => { stopped = true; clearTimeout(timer); stops.forEach((stop) => stop()); };
+    },
+    // One SELECT on the server, for what rows can't do. Offline: its last result on this device, or an error.
+    query: (sql) => call('query', { sql }),
+    users: () => call('users'), // [{id, username, created_at}]
     insert: (table_name, data) => call('insert_row', { table_name, data }),
     update: (table_name, id, data) => call('update_row', { table_name, id, data }),
     remove: (table_name, id) => call('delete_row', { table_name, id }),
@@ -138,7 +101,7 @@ export const SDK = `<script>
     addColumn: (table_name, column_spec) => call('add_column', { table_name, column_spec }),
     describe: () => call('describe'),
     me: () => call('describe').then((d) => d.me),
-    subscribe: (table, fn) => { const sub = ++n; subs[sub] = fn; parent.postMessage({ type: 'subscribe', sub, table }, '*'); },
+    subscribe,
     upload: (path, file, contentType) => call('file_upload', { path, file, contentType }),
     fileUrl,
     // The files this app needs to work fully offline, and roughly how many bytes they take. The shell offers
@@ -171,4 +134,4 @@ export const SDK = `<script>
 <\/script>`;
 
 // Methods a GUI may call. GUI management stays in the shell.
-export const ALLOWED = new Set(['query', 'insert_row', 'insert_rows', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe', 'sync_now']);
+export const ALLOWED = new Set(['rows', 'users', 'query', 'insert_row', 'insert_rows', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe', 'sync_now']);

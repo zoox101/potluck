@@ -1,7 +1,6 @@
 // Stands in for the CDNs during browser tests, so they run with no internet: an HTTPS server on port 443
 // (Chromium is started with --host-resolver-rules pointing the CDN hosts here, and ignores the self-signed
 // certificate). It serves the shell's real libraries from node_modules:
-//   cdn.jsdelivr.net/npm/@electric-sql/pglite@0.6.2/dist/*  -> node_modules/@electric-sql/pglite/dist/*
 //   cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm  -> node_modules/@supabase/supabase-js, bundled
 //   cdn.jsdelivr.net/npm/lucide-static@.../icons/*.svg       -> a plain square
 // plus anything registered with cdn.serve(url, body, type) (e.g. a fake library for a test app).
@@ -42,12 +41,7 @@ export async function startCdn() {
     };
     if (extra.has(url)) return send(200, extra.get(url).body, extra.get(url).type);
     const path = new URL(url).pathname;
-    let m;
     if (req.headers.host === 'cdn.jsdelivr.net' && path === '/npm/@supabase/supabase-js@2.45.4/+esm') return send(200, bundle.outputFiles[0].contents, 'text/javascript');
-    if (req.headers.host === 'cdn.jsdelivr.net' && (m = path.match(/^\/npm\/@electric-sql\/pglite@0\.6\.2\/dist\/(.+)$/))) {
-      const file = join(root, 'node_modules/@electric-sql/pglite/dist', m[1]);
-      if (!file.includes('..') && existsSync(file)) return send(200, readFileSync(file), types[extname(file)] ?? 'application/octet-stream');
-    }
     if (req.headers.host === 'cdn.jsdelivr.net' && /^\/npm\/lucide-static@[^/]+\/icons\/[a-z0-9-]+\.svg$/.test(path)) {
       return send(200, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16"/></svg>', 'image/svg+xml');
     }

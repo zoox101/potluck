@@ -8,8 +8,7 @@ import { Store, isOffline, offlineError, fetchWithTimeout } from './local.js?v=d
 // is waiting now, at startup, switch to it and reload once, before anything is in use.
 if ('serviceWorker' in navigator) {
   const hadWorker = !!navigator.serviceWorker.controller;
-  // First visit: libraries loaded from the CDN before the worker took over (by this page, or by the
-  // database worker, which reports its own) are fetched again through it, to keep them for offline use.
+  // First visit: libraries loaded from the CDN before the worker took over are fetched again through it, to keep them for offline use.
   // Scripts' own imports are followed, since not every module import is listed as a resource.
   const seen = new Set();
   const fetched = new Set();
@@ -29,7 +28,6 @@ if ('serviceWorker' in navigator) {
     for (const url of urls) if (url.startsWith('https://cdn.jsdelivr.net/npm/')) seen.add(url);
     if (navigator.serviceWorker.controller) for (const url of seen) fetchToKeep(url);
   };
-  new BroadcastChannel('potluck-cdn-files').onmessage = (e) => keep(e.data);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (hadWorker) return location.reload();
     keep(performance.getEntriesByType('resource').map((e) => e.name));
@@ -524,22 +522,10 @@ async function renderKeys() {
 async function renderGui(id, turn, path) {
   const listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
-  main.className = 'full';
-  main.innerHTML = '';
-  const saved = await savedScreen(id, listed?.version, path);
-  if (turn !== renders) return;
-  if (saved) {
-    cleanup = saved.remove;
-    main.append(saved.frame);
-    await saved.drawn; // before the app itself gets busy
-    if (turn !== renders) return;
-  }
   let gui = await store.gui(id);
   if (!gui) {
     try { gui = await store.fetchGui(id); } catch (err) {
       if (turn !== renders) return;
-      saved?.remove();
-      main.className = '';
       if (!isOffline(err)) throw err;
       main.innerHTML = `<div class="login"><h2>Not on this device yet</h2>
         <p class="muted">This app hasn't been downloaded to this device. Open it once with an internet connection and it will work offline after that.</p>
@@ -552,99 +538,17 @@ async function renderGui(id, turn, path) {
   const meta = listed ?? gui;
   renderTop(meta.name, meta, String(gui.version));
   document.title = `${meta.name} · Potluck`;
+  main.className = 'full';
+  main.innerHTML = '';
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation');
   frame.title = meta.name;
-  main.prepend(frame); // under the saved screen, if there is one
+  main.append(frame);
   const unbridge = bridge(frame, id);
-  const unscreen = watchScreen(frame, id, gui.version, saved);
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
-  cleanup = () => { unbridge(); unscreen(); unwatch(); unfeedback(); document.title = 'Potluck'; };
+  cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
   frame.srcdoc = withSdk(gui.doc, path);
-}
-
-// An app that calls db.keepScreen opens on a picture of how it last looked: its HTML without scripts, in a frame
-// of its own over the app, until the app has drawn itself. It can be read and scrolled, and the last tap on it is passed on to the app.
-async function savedScreen(id, version, path) {
-  let place = path;
-  try { place = decodeURIComponent(path); } catch {}
-  const screen = await store.screen(id, version, place).catch(() => null);
-  if (!screen) return null;
-  const frame = document.createElement('iframe');
-  frame.className = 'screen';
-  frame.setAttribute('sandbox', 'allow-scripts');
-  frame.setAttribute('aria-hidden', 'true');
-  frame.tabIndex = -1;
-  // Only our script runs in it (the policy refuses the rest): it scrolls to where the page was, and tells where
-  // the person has scrolled it since.
-  const nonce = crypto.randomUUID();
-  const script = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'"><script nonce="${nonce}">(() => {
-    const kept = ${JSON.stringify(screen.scroll).replace(/</g, '\\u003c')};
-    let used = false, tap = null;
-    for (const type of ['touchmove', 'wheel', 'mousedown']) addEventListener(type, () => { used = true; }, { passive: true, capture: true });
-    addEventListener('click', (e) => {
-      e.preventDefault();
-      const el = e.target.closest('a, button, summary, label, input, [role="button"]') || e.target;
-      tap = { x: e.clientX, y: e.clientY, at: [scrollX, scrollY], tag: el.tagName, text: el.textContent };
-      el.animate?.([{ opacity: 1 }, { opacity: 0.5 }, { opacity: 1 }], { duration: 900, iterations: 8 }); // heard, on its way
-    }, true);
-    const place = () => {
-      if (used) return;
-      scrollTo({ left: kept.x, top: kept.y, behavior: 'instant' });
-      for (const [id, [left, top]] of Object.entries(kept.els)) document.getElementById(id)?.scrollTo({ left, top, behavior: 'instant' });
-    };
-    addEventListener('DOMContentLoaded', () => {
-      place();
-      document.fonts.ready.then(place); // text can take up more or less room once its font is in
-      document.fonts.addEventListener('loadingdone', place);
-      requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage({ type: 'drawn' }, '*')));
-    });
-    addEventListener('message', (e) => {
-      if (e.source !== parent) return;
-      const els = {};
-      document.querySelectorAll('[id]').forEach((el) => { if (el.scrollLeft || el.scrollTop) els[el.id] = [el.scrollLeft, el.scrollTop]; });
-      parent.postMessage({ type: 'scrolled', scroll: used ? { x: scrollX, y: scrollY, els } : null,
-        tap: tap && tap.at[0] === scrollX && tap.at[1] === scrollY ? tap : null }, '*');
-    });
-  })();<\/script>`;
-  frame.srcdoc = '<!doctype html>' + screen.html.replace(/<head[^>]*>/i, (m) => m + script);
-  const waiting = {};
-  const onMessage = (e) => { if (e.source === frame.contentWindow) waiting[e.data?.type]?.(e.data); };
-  addEventListener('message', onMessage);
-  const heard = (type, ms) => new Promise((ok) => { waiting[type] = ok; setTimeout(ok, ms); });
-  return {
-    frame,
-    drawn: heard('drawn', 700),
-    scrolled: () => { const answer = heard('scrolled', 150); frame.contentWindow?.postMessage('scrolled?', '*'); return answer.then((m) => m ?? {}); },
-    remove: () => { removeEventListener('message', onMessage); frame.remove(); },
-  };
-}
-
-// Save the app's screen when it offers one, and take the saved one away once the app is drawn under it (or
-// after a while, should it never say so).
-function watchScreen(frame, id, version, saved) {
-  const s = store;
-  let swapping = false;
-  const late = setTimeout(() => saved?.remove(), 12_000);
-  const onMessage = async (e) => {
-    if (e.source !== frame.contentWindow) return;
-    const m = e.data || {};
-    if (m.type === 'screen-ready' && saved && !swapping) {
-      swapping = true;
-      const { scroll, tap } = await saved.scrolled();
-      frame.contentWindow?.postMessage({ type: 'screen-show', scroll, tap }, '*');
-      setTimeout(() => saved.remove(), 600);
-    }
-    if (m.type === 'screen-shown') saved?.remove();
-    if (m.type === 'screen' && typeof m.html === 'string') {
-      let place = location.hash.split('/').slice(3).join('/');
-      try { place = decodeURIComponent(place); } catch {}
-      s.keepScreen(id, { version, path: place, html: m.html, scroll: m.scroll }).catch(() => {});
-    }
-  };
-  addEventListener('message', onMessage);
-  return () => { clearTimeout(late); removeEventListener('message', onMessage); saved?.remove(); };
 }
 
 // The version in the top bar, colored by what we know: green when checked and newest, gray when offline or not
@@ -754,16 +658,8 @@ function bridge(frame, id) {
     if (m.type === 'geo-watch') watchLocation(m.sub, !!m.precise);
     if (m.type === 'geo-stop') stopLocation(m.sub);
     if (m.type === 'subscribe') {
-      if (s.failed) { // no device copy: live updates straight from the server
-        const [schema, table] = String(m.table).split('.');
-        const channel = sb.channel(`gui-${crypto.randomUUID()}`)
-          .on('postgres_changes', { event: '*', schema, table }, (p) => send({ type: 'change', sub: m.sub, payload: { event: p.eventType, new: p.new, old: p.old } }))
-          .subscribe();
-        unsubs.push(() => sb.removeChannel(channel));
-      } else {
-        unsubs.push(s.subscribe(String(m.table), (payload) => send({ type: 'change', sub: m.sub, payload })));
-        nudgeOnChange(s, String(m.table));
-      }
+      unsubs.push(s.subscribe(String(m.table), (payload) => send({ type: 'change', sub: m.sub, payload })));
+      nudgeOnChange(s, String(m.table));
     }
   };
   // Location for the app: read here (a sandboxed frame can't ask for it), only while the page is on screen.
@@ -787,13 +683,14 @@ function bridge(frame, id) {
   return () => { removeEventListener('message', onMessage); unsubs.forEach((u) => u()); };
 }
 
-// Reads and row writes go to the device copy; schema changes need the server.
+// Rows are read and written on the device; SQL and schema changes need the server.
 async function handle(s, method, args) {
   if (FILE_METHODS[method]) return FILE_METHODS[method](args);
   if (!ALLOWED.has(method)) throw new Error(`Unknown method ${method}`);
-  if (s.failed) return method === 'sync_now' ? s.status : rpc(method, args); // no device database (e.g. storage blocked): straight to the server
   switch (method) {
-    case 'query': return localQuery(s, args.sql, !!args.early);
+    case 'rows': return s.rowsOf(args.wanted);
+    case 'query': return s.query(args.sql);
+    case 'users': return s.users();
     case 'insert_row': return s.insert(args.table_name, args.data);
     case 'insert_rows': return s.insertRows(args.table_name, args.rows);
     case 'update_row': return s.update(args.table_name, args.id, args.data);
@@ -808,17 +705,6 @@ async function handle(s, method, args) {
       } catch (err) {
         throw isOffline(err) ? new Error(`${method} needs an internet connection. Try again when you're online.`) : err;
       }
-  }
-}
-
-// SQL runs on the device. A query that needs something the device doesn't have (a table outside the
-// member tables, say app.guis) goes to the server when there's a connection.
-async function localQuery(s, sql, early) {
-  try {
-    return await s.query(sql, { early });
-  } catch (err) {
-    if (!['42P01', '42883', '3F000'].includes(err.code)) throw err;
-    try { return await rpc('query', { sql }); } catch (e2) { throw isOffline(e2) ? err : e2; }
   }
 }
 
@@ -838,7 +724,6 @@ function openStore(user) {
   store = new Store({ uid: user.id, rpc });
   const s = store;
   caches.delete(`potluck-files-${s.uid}`); // from before downloads were a choice; this line can go in 2027
-  s.ready.catch((err) => { s.failed = err; console.warn('[potluck] no device database; working online only', err); });
   s.onStatus(drawSyncStatus);
   s.onStatus((st) => {
     if (st.state === 'synced') checkedOnline = true;
@@ -1060,8 +945,7 @@ function watchFeedback(id, version) {
   if (!s || !/^[\w-]+$/.test(id)) return () => {};
   const load = async () => {
     try {
-      const rows = await handle(s, 'query', { sql: `select f.id, f.note, f.path, f.version, f.done, f.created_at, f.updated_at, u.username
-        from ${FEEDBACK} f left join app.users u on u.id = f.owned_by where f.gui_id = '${id}' order by f.id desc` });
+      const rows = await s.rows(FEEDBACK, { where: { gui_id: id }, sort: '-id' });
       if (feedback.id !== id) return;
       feedback.rows = rows;
       feedback.ready = true;
@@ -1072,7 +956,7 @@ function watchFeedback(id, version) {
     drawFeedback();
   };
   load();
-  const unsub = s.failed ? () => {} : s.subscribe(FEEDBACK, load);
+  const unsub = s.subscribe(FEEDBACK, load);
   return () => { unsub(); if (feedback.id === id) feedback = { id: null, version: null, rows: [], ready: false }; closeFeedbackPanel(); };
 }
 function drawFeedback() {
@@ -1110,7 +994,7 @@ function drawFeedbackPanel(fresh = false) {
   const open = feedback.rows.filter((r) => !r.done), done = feedback.rows.filter((r) => r.done);
   const item = (r) => `<li${r.done ? ' class="done"' : ''}><label><input type="checkbox" data-fbdone="${esc(r.id)}"${r.done ? ' checked' : ''}>
       <span class="fb-note">${esc(r.note)}</span></label>
-      <small class="muted">${esc(r.username ?? 'someone')} · ${esc(ago(Date.parse(r.created_at)))}${r.version ? ` · v${esc(r.version)}` : ''}${r.path ? ` · ${esc(decodeSafe(r.path))}` : ''}</small></li>`;
+      <small class="muted">${esc(r._by ?? 'someone')} · ${esc(ago(Date.parse(r.created_at)))}${r.version ? ` · v${esc(r.version)}` : ''}${r.path ? ` · ${esc(decodeSafe(r.path))}` : ''}</small></li>`;
   panel.innerHTML = `
     <strong>Feedback on ${esc(name)}</strong>
     <span class="muted">Something to fix or add? Notes stay with the app until someone ticks them off.</span>

@@ -24,11 +24,10 @@
     const list = document.getElementById('list');
     const fail = (e) => (document.getElementById('error').textContent = e.message);
 
-    async function load() {
-      const rows = await db.query(`
-        select p.id, p.name, p.city, coalesce(sum(v.vote), 0) as votes
-        from demo_alex.places p left join demo_sam.votes v on v.place_id = p.id
-        group by p.id order by votes desc, p.name`);
+    db.live({ places: 'demo_alex.places', votes: 'demo_sam.votes' }, ({ places, votes }) => {
+      const total = new Map(places.map((p) => [p.id, 0]));
+      for (const v of votes) total.set(v.place_id, (total.get(v.place_id) ?? 0) + v.vote);
+      const rows = places.map((p) => ({ ...p, votes: total.get(p.id) })).sort((a, b) => b.votes - a.votes || a.name.localeCompare(b.name));
       list.innerHTML = '';
       for (const p of rows) {
         const li = document.createElement('li');
@@ -39,17 +38,13 @@
           db.insert('demo_sam.votes', { place_id: p.id, vote: 1 }).catch(fail);
         list.append(li);
       }
-    }
+    });
 
     document.getElementById('add').onsubmit = (e) => {
       e.preventDefault();
       const f = e.target, { name, city } = f.elements;
       db.insert('demo_alex.places', { name: name.value, city: city.value || null }).then(() => f.reset()).catch(fail);
     };
-
-    db.subscribe('demo_alex.places', load);
-    db.subscribe('demo_sam.votes', load);
-    load().catch(fail);
   </script>
 </body>
 </html>

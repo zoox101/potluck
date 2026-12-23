@@ -14,7 +14,7 @@ before(async () => {
       sam = await old.addMember('sam');
       await old.call('create_table', { name: 'plans', columns: [{ name: 'day', type: 'date' }, { name: 'title', type: 'text' }] }, { user: alex });
       await old.call('insert_rows', { table_name: 'alex.plans', rows: [
-        { day: '2026-12-16', title: 'first try' }, { day: '2026-12-16', title: 'second try' }, { day: '2026-12-17', title: 'only one' },
+        { id: 1, day: '2026-12-16', title: 'first try' }, { id: 2, day: '2026-12-16', title: 'second try' }, { id: 3, day: '2026-12-17', title: 'only one' },
       ] }, { user: alex });
     },
   });

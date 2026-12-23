@@ -522,6 +522,7 @@ async function renderKeys() {
 async function renderGui(id, turn, path) {
   const listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
+  store.warm(id);
   let gui = await store.gui(id);
   if (!gui) {
     try { gui = await store.fetchGui(id); } catch (err) {
@@ -637,12 +638,14 @@ addEventListener('hashchange', () => {
 function bridge(frame, id) {
   const s = store;
   const unsubs = [];
+  let opening = true;
   const send = (msg) => frame.contentWindow?.postMessage(msg, '*');
   const onMessage = async (e) => {
     if (e.source !== frame.contentWindow) return;
     const m = e.data || {};
     if (m.type === 'call') {
       try {
+        if (opening && m.method === 'rows') { opening = false; s.used(id, Object.values(m.args.wanted).map(([table]) => table)); }
         const data = m.method === 'offline' ? await offerDownload(id, m.args) : await handle(s, m.method, m.args || {});
         send({ type: 'reply', id: m.id, data });
       } catch (err) {

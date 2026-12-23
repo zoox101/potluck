@@ -68,7 +68,8 @@ export const SDK = `<script>
     setPath: (path) => parent.postMessage({ type: 'path', path: String(path ?? '') }, '*'),
     back: () => parent.postMessage({ type: 'back' }, '*'),
     // Rows of a table from this device, at once: db.rows('will.places', {where: {city: 'Taipei'}, sort: '-id', limit: 20}).
-    // {latest: 'key'} keeps the newest row per value. Every row has its owner's username as _by.
+    // {latest: 'key'} keeps the newest row per value, {startsWith: {key: 'vote:'}} those that start so, {columns: ['name']} only
+    // those columns (and id). Every row has its owner's username as _by.
     rows: (table, options) => rowsOf({ rows: [table, options] }).then((r) => r.rows),
     // fn({places, votes}) now and after every change to those tables, by anyone:
     // db.live({places: 'will.places', votes: ['kevin.votes', {latest: ['place_id', 'owned_by']}]}, draw). Returns a stop function.

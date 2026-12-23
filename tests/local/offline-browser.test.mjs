@@ -461,6 +461,7 @@ test('rows: filtered, sorted and newest per key, as the server\'s SQL would', as
   await same({ sort: ['-day', 'n'], limit: 4 }, 'select * from alex.plan order by day desc nulls last, n, id limit 4');
   await same({ where: { who: ['a', null], day: '2026-12-20' } }, `select * from alex.plan where who = 'a' and day = '2026-12-20'`);
   await same({ latest: 'day', sort: 'day' }, 'select * from (select distinct on (day) * from alex.plan order by day, id desc) q order by day');
+  assert.deepEqual(await inApp(() => db.rows('alex.plan', { startsWith: { day: ['2026-12-19', '2026-12-21'] }, where: { who: 'c' }, columns: ['who', '_by', 'info.day', 'info.list.0'] })).then((r) => r.map(({ id, ...x }) => x)), [{ who: 'c', _by: 'alex', 'info.day': '2026-12-19', 'info.list.0': null }]);
   assert.deepEqual((await inApp(() => db.rows('alex.plan', { sort: 'id' }))).map((r) => r._by), ['alex', 'sam', 'alex', 'alex', 'sam', 'alex']);
   assert.deepEqual((await inApp(() => db.users())).map((u) => u.username).filter((n) => n !== 'will').sort(), ['alex', 'sam']); // will: the feedback table's owner
   await assert.rejects(inApp(() => db.rows('alex.nothing')), /There is no table alex\.nothing/);

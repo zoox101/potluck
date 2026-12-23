@@ -20,25 +20,51 @@ async function load(fresh = data) {
   if (!fresh) return;
   data = fresh;
   if (LANG === "vi") vietnamese ||= await db.rows("will.taiwan_translations", {where: {lang: "vi"}}).catch(() => null);
-  const {schedule: rows, records, hotels: hrows, weather: wrows0, forecast: frows, packing: prows, places, people} = data;
+  const {schedule: rows, votes: vrows, added, hotels: hrows, weather: wrows0, forecast: frows, packing: prows, places, people} = data;
   const trows = LANG === "vi" ? vietnamese || [] : [];
-  const vrows = newest(records.filter((r) => r.key.startsWith("vote:wishlist:")), (r) => r.key + "|" + r.owned_by);
   // Places added by an older Taiwan Together that hasn't moved them to will.taiwan_places yet
-  const crows = newest(records.filter((r) => r.key.startsWith("custom:") && Date.parse(r.created_at) > 1797144878802), (r) => r.key);
+  const crows = newest(added.filter((r) => Date.parse(r.created_at) > 1797144878802), (r) => r.key);
 """),None),
  ("forecastRows.map((r) => Number(r.ts) || 0)","forecastRows.map((r) => Date.parse(r.updated_at) || 0)"),
+ ("\n  if (!openedOnToday) homeSel = sel;",""),
+ ("  if (toToday) { sel = first; needFit = true; }\n  render();\n","""  if (toToday) { sel = first; needFit = true; }
+  // The first time, draw only what's on screen (the header and two days), then the rest right after it has been shown.
+  drawFrom = drawn || startAt || !days.length ? null : Math.max(first, 0);
+  render();
+  if (drawFrom !== null) requestAnimationFrame(() => setTimeout(drawRest));
+  drawFrom = null;
+  if (days.length) drawn = true;
+"""),
+ ("function render() {\n","""let drawn = false, drawFrom = null;
+function drawRest() {
+  if (document.querySelectorAll("#days .day").length === days.length && $("hotels").innerHTML) return; // drawn again since
+  const top = () => document.querySelector("#days .day.on")?.getBoundingClientRect().top;
+  const before = top();
+  render();
+  const after = top();
+  if (before !== undefined && after !== undefined && after !== before) scrollBy({top: after - before, behavior: "instant"}); // the same day stays where it is
+}
+function render() {
+"""),
+ ("""$("days").innerHTML = days.map(dayCard).join("");
+""","""$("days").innerHTML = (drawFrom === null ? days : days.slice(drawFrom, drawFrom + 2)).map(dayCard).join("");
+  if (drawFrom !== null) return;
+"""),
+ ("  const ph = (r.photos || [])[0];\n","  const ph = r[\"photos.0\"];\n"),
  ("(votes[id] ||= {})[r.username] = v;","(votes[id] ||= {})[r._by] = v;"),
  (cut("  // Potluck shows a picture of this the next time","}\n",""),None),
- ("\n  if (!openedOnToday) homeSel = sel;",""),("let homeSel = null; // the day the page opens on\n",""),
+("let homeSel = null; // the day the page opens on\n",""),
  ("    await load();\n  } catch (e) {\n    console.warn(\"[route] weather update","  } catch (e) {\n    console.warn(\"[route] weather update"),
  (cut('db.subscribe("will.taiwan_schedule", refresh);',"</script>","""db.live({
   schedule: ["will.taiwan_schedule", {latest: "day", sort: "day"}],
-  records: "will.taiwan_together_records",
+  votes: ["will.taiwan_together_records", {startsWith: {key: "vote:wishlist:"}, latest: ["key", "owned_by"], columns: ["key", "value", "deleted", "_by"]}],
+  added: ["will.taiwan_together_records", {startsWith: {key: "custom:"}, columns: ["key", "value", "deleted", "created_at"]}],
   hotels: ["kevin.taiwan_hotels", {sort: "check_in"}],
   weather: ["kevin.taiwan_weather", {sort: "day"}],
   forecast: ["will.taiwan_forecast", {sort: "day"}], // newer, with air quality; any member can update it. A day here replaces Kevin's original.
   packing: ["kevin.taiwan_packing", {sort: "sort_order"}],
-  places: ["will.taiwan_places", {sort: ["sort_order", "place_id"]}],
+  places: ["will.taiwan_places", {sort: ["sort_order", "place_id"], columns: ["place_id", "added_by", "wiki", "photos.0",
+    "display_name", "name", "chinese", "city", "area", "description", "cost", "caution", "source_url", "duration", "category", "maps_name", "lat", "lng"]}],
   people: ["will.taiwan_travelers", {sort: ["sort_order", "username"]}],
 }, load);
 db.subscribe("will.taiwan_translations", () => { vietnamese = null; load(); });

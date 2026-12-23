@@ -67,6 +67,8 @@ const here = await db.location.get({ precise: true });       // one fix
 - `latest: 'key'` (or several columns): only the newest row for each value.
 - `sort: 'day'` (or several): `'-day'` for descending; empty values come last, and ties are in order of `id`. Without it rows come oldest first. Text sorts by character code, so capitals come before small letters; use `localeCompare` for names people read.
 - `limit: 20`.
+- `startsWith: { key: 'vote:' }` (or a list of texts): rows whose text starts so.
+- `columns: ['name', 'day', '_by']`: only these columns (and `id`). `'photos.0'` takes just the first item of a `jsonb` list, `'info.city'` one field (read them as `row['photos.0']`). Use it for tables with long texts or lists the page doesn't show: copying them to the page takes time on a phone.
 
 Each row has all its table's columns plus `_by`, its owner's username (you can use it in `where` and `sort` too); `db.users()` lists the members (`id`, `username`, `created_at`). Dates and times are ISO strings, numbers are numbers, and `jsonb` columns are already objects.
 
@@ -93,7 +95,7 @@ A plain link opens another page, and swiping back returns. Add a path to point a
 The site keeps a copy of every table on each device and syncs it whenever a connection works, so pages open instantly and keep working with no connection (or one that hangs). Write pages so this works:
 
 - `db.live`, `db.rows` and `db.users` read the device copy, which has every member table. `db.query` needs a connection.
-- Keep opening fast: draw as soon as `db.live` calls you, and load maps, big libraries and large files only when someone opens the part that needs them.
+- Keep opening fast: ask for everything the opening screen needs in one `db.live` (Potluck remembers its tables and reads them ahead next time), draw as soon as it calls you, starting with what's on screen if the page is long, and load maps, big libraries and large files only when someone opens the part that needs them.
 - `db.insert`, `db.update` and `db.remove` change the device copy at once and return the row; the change is sent when there's a connection. New rows get their `id` immediately, so use it right away (ids are large, time-ordered numbers: newer rows have larger ids). `created_at` and `updated_at` are provisional until the row syncs.
 - The server still checks every write when it arrives. One it refuses (say a required column was left empty) is undone on the device and the viewer is told, so check required fields before inserting.
 - `db.subscribe` fires for the viewer's own writes at once and for everyone else's when they sync in. A big batch of changes arrives as a single `{event: 'SYNC'}`; reload your data then (`db.live` does all this for you). There's no need to poll.

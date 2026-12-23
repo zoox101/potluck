@@ -51,10 +51,14 @@ const wholeTable = (table) => IDBKeyRange.bound([table], [table, []]); // keys a
 const list = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
 
 // Rows as an app asked for them. where: {column: value, or a list of values}; latest: a column or columns, to keep
-// only the newest row for each value; sort: a column or columns, '-column' for descending, empty values last;
+// only the newest row for each value; startsWith: {column: text, or a list of texts}; sort: a column or columns, '-column' for descending, empty values last;
 // limit: at most this many.
-export function select(rows, { where, latest, sort, limit } = {}) {
+export function select(rows, { where, startsWith, latest, sort, limit } = {}) {
   let out = rows;
+  for (const [column, want] of Object.entries(startsWith ?? {})) {
+    const starts = list(want).map(String);
+    out = out.filter((r) => typeof r[column] === 'string' && starts.some((s) => r[column].startsWith(s)));
+  }
   for (const [column, want] of Object.entries(where ?? {})) {
     const wanted = new Set((Array.isArray(want) ? want : [want]).map((v) => v ?? null));
     out = out.filter((r) => wanted.has(r[column] ?? null));
@@ -185,7 +189,11 @@ export class Store {
   // Rows of a table as plain objects, each with its owner's username as _by.
   async rows(table, options) {
     const all = await this.#table(table);
-    return select([...all.values()].map((r) => this.#named(r)), options);
+    const found = select([...all.values()].map((r) => this.#named(r)), options);
+    // Only the columns asked for: a page on a phone feels every kilobyte copied to it.
+    const columns = options?.columns && ['id', ...list(options.columns)];
+    const value = (row, column) => column.split('.').reduce((v, part) => v?.[part], row) ?? null; // 'photos.0': into jsonb
+    return columns ? found.map((r) => Object.fromEntries(columns.map((c) => [c, value(r, c)]))) : found;
   }
 
   // Many at once, all from the same moment: {name: [table, options]} -> {name: rows}.
@@ -195,6 +203,18 @@ export class Store {
     const got = await Promise.all(names.map((n) => this.rows(...wanted[n])));
     return Object.fromEntries(names.map((n, i) => [n, got[i]]));
   }
+
+  // An app opens: start reading the tables it asked for last time, before it has loaded and asks again.
+  warm(app) {
+    for (const table of this.#uses()[app] ?? []) if (this.#columns(table)) this.#table(table).catch(() => {});
+  }
+  // The first thing an app asked for since it opened.
+  used(app, tables) {
+    const uses = this.#uses(), now = [...new Set(tables)].filter((t) => TABLE_RE.test(t)).sort();
+    if (JSON.stringify(uses[app]) === JSON.stringify(now)) return;
+    try { localStorage.setItem(`potluck:uses:${this.uid}`, JSON.stringify({ ...uses, [app]: now })); } catch {}
+  }
+  #uses() { try { return JSON.parse(localStorage.getItem(`potluck:uses:${this.uid}`)) ?? {}; } catch { return {}; } }
 
   // One SELECT, run on the server. Without a connection: its last result on this device, if there is one.
   async query(sql) {

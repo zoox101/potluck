@@ -583,6 +583,10 @@ function renderSettings() {
         </div>
       </section>
       <section>
+        <h2>Appearance</h2>
+        <div class="row theme">${[['', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([t, label]) => `<button data-theme-is="${t}" aria-pressed="${t === (theme() ?? '')}">${label}</button>`).join('')}</div>
+      </section>
+      <section>
         <div class="row"><h2 style="margin-right:auto">Groups</h2><button id="newgroup">New group</button></div>
         <p class="muted" style="margin:0">Everything in a group is shared with everyone in it. New apps start in "Just me".</p>
         <div id="groups" class="grid"></div>
@@ -615,6 +619,13 @@ function renderSettings() {
       </section>
     </div>`;
   main.querySelector('#out').onclick = act(signOut);
+  main.querySelector('.theme').onclick = (e) => {
+    const t = e.target.closest('button')?.dataset.themeIs;
+    if (t === undefined) return;
+    if (t) localStorage.setItem(THEME, t); else localStorage.removeItem(THEME);
+    applyTheme();
+    for (const b of main.querySelectorAll('.theme button')) b.setAttribute('aria-pressed', b.dataset.themeIs === t);
+  };
   main.querySelector('#copyconnector').onclick = act(async (e) => { const b = e.currentTarget; await navigator.clipboard.writeText(CONNECTOR); b.textContent = 'Copied'; });
   renderGroups();
   renderConnectors();
@@ -726,7 +737,7 @@ async function renderGui(id, turn, path) {
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
   cleanup = () => { unvisit(); unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
-  const doc = await withLibrary(gui.doc);
+  const doc = withTheme(await withLibrary(gui.doc));
   if (turn !== renders) return;
   frame.srcdoc = withSdk(doc, path);
   drawAsks(id);
@@ -781,6 +792,24 @@ function drawShellVersion() {
 // Potluck's component library (ui/) comes with the shell, so apps that load it get the newest, at once and offline.
 const LIBRARY_FILES = { '1.js': 'ui/1.js?v=dev', '1.css': 'ui/1.css?v=dev' };
 const library = Object.fromEntries(Object.entries(LIBRARY_FILES).map(([name, url]) => [name, fetch(url).then((r) => (r.ok ? r.text() : null)).catch(() => null)]));
+// Light or dark, as chosen in Settings on this device; null follows the device. An app only sees the device's own
+// setting, so for a choice its prefers-color-scheme tests (in CSS and matchMedia alike) become always or never true.
+const THEME = 'potluck:theme';
+const theme = () => { try { return localStorage.getItem(THEME); } catch { return null; } };
+const barColors = [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => [m, m.content]);
+function applyTheme() {
+  const t = theme();
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  for (const [m, own] of barColors) m.content = t ? barColors[t === 'dark' ? 1 : 0][1] : own;
+}
+applyTheme();
+function withTheme(doc) {
+  const t = theme();
+  if (!t) return doc;
+  return doc.replace(/\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi, (_, x) => (x.toLowerCase() === t ? '(min-width: 0px)' : '(max-width: 0px)'))
+    .replace(/(color-scheme\s*:\s*|name=["']color-scheme["']\s+content=["'])(?:light dark|dark light)/gi, (_, start) => start + t);
+}
+
 async function withLibrary(doc) {
   const texts = Object.fromEntries(await Promise.all(Object.entries(library).map(async ([name, text]) => [name, await text])));
   const file = (url) => texts[url?.match(LIBRARY)?.[1]];

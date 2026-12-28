@@ -3,10 +3,14 @@
   --hover: rgba(0, 0, 0, .05); --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 8px 24px rgba(0, 0, 0, .06);
   color-scheme: light dark;
 }
+/* Dark twice: when the device is dark, and when dark was chosen in Settings (data-theme, set in index.html). */
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #9a9a93; --line: #34332f; --accent: #6a9df0;
+  :root:not([data-theme="light"]) { --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #9a9a93; --line: #34332f; --accent: #6a9df0;
           --hover: rgba(255, 255, 255, .06); --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .3); }
 }
+:root[data-theme="dark"] { --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #9a9a93; --line: #34332f; --accent: #6a9df0;
+          --hover: rgba(255, 255, 255, .06); --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .3); color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; min-height: 100vh; }
 
@@ -148,6 +152,8 @@ main:has(.home) { max-width: 760px; padding: 8px 0 0; }
 .settings { display: flex; flex-direction: column; gap: 28px; max-width: 760px; }
 .settings section { display: flex; flex-direction: column; gap: 10px; }
 .settings h2 { margin: 0; }
+.theme button { flex: 1; min-height: 40px; }
+.theme [aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); font-weight: 600; }
 .account { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
 input, textarea, button { font: inherit; color: inherit; }

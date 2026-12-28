@@ -125,7 +125,7 @@ Design for a screen 375px wide held in one hand, then let it grow; don't build a
 - **Thumbs.** Buttons, links in lists and fields are at least 44px high. Put the main action near the bottom. Nothing may depend on hovering.
 - **Bottom of the screen.** Give anything fixed there `padding-bottom: env(safe-area-inset-bottom)`, and the content enough bottom padding to scroll clear of it.
 - **Text** at 16px, and the right keyboard for each field (`inputmode="decimal"`, `type="date"`).
-- **Light and dark.** Set `color-scheme: light dark` with your own background and text colors for both.
+- **Light and dark.** Set `color-scheme: light dark` with your own background and text colors for both, dark ones under `@media (prefers-color-scheme: dark)`. Someone can choose light or dark in Potluck's Settings, and that same test then follows their choice, in CSS and in `matchMedia`.
 - **No flashing.** Potluck shows the page once your first `db.live` has drawn, so draw everything in that call. Don't show a "Loading" message or an empty state before it, set the size of images, and on later changes update what's there without losing the scroll position or what someone is typing.
 
 ### Links between pages

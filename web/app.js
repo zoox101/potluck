@@ -476,6 +476,11 @@ function renderSettings() {
         <div id="groups" class="grid"></div>
       </section>
       <section>
+        <h2>Undo</h2>
+        <p class="muted" style="margin:0">Recent changes by you, your agents and your groups.</p>
+        <div id="changes" class="card"><span class="muted">Loading…</span></div>
+      </section>
+      <section>
         <div class="row"><h2 style="margin-right:auto">Agent keys</h2><button id="newkey">New key</button></div>
         <p class="muted" style="margin:0">A key lets your agent change the site as you, following <a href="llms.txt">the agent instructions</a>. Keys can't create other keys.</p>
         <div id="newkeybox"></div>
@@ -484,6 +489,7 @@ function renderSettings() {
     </div>`;
   main.querySelector('#out').onclick = act(signOut);
   renderGroups();
+  renderChanges();
   main.querySelector('#newgroup').onclick = act(async () => {
     const name = prompt('Name the group (e.g. "Taiwan Trip")')?.trim();
     if (name) { await online('create_group', { name }); renderGroups(); }
@@ -947,11 +953,32 @@ async function tidyFiles(s) {
   }
 }
 
+// Keep what is stored at `path` before it's deleted (moved aside) or replaced (copied aside), so that can be undone.
+async function setAside(path, how, removed) {
+  const [me, ...rest] = path.split('/');
+  const trash = `${me}/.trash/${crypto.randomUUID()}/${rest.join('/')}`;
+  const { error } = await files()[how](path, trash);
+  if (error) {
+    if (/not.?found/i.test(`${error.name} ${error.message}`)) return; // nothing there yet
+    throw storageError(error, removed ? 'Removing files' : 'Uploading');
+  }
+  await rpc('file_set_aside', { path, trash, removed });
+}
+async function restoreFile(change) {
+  const { path, trash } = await rpc('file_to_restore', { change });
+  await setAside(path, 'move', false); // whatever has taken its place
+  const { error } = await files().copy(trash, path);
+  if (error) throw storageError(error, 'Restoring files');
+  await rpc('file_restored', { change });
+  await (await fileCache()).delete(fileKey(path));
+}
+
 const FILE_METHODS = {
   async file_upload({ path, file, contentType }, id) {
     const full = `${info.me}/${cleanPath(path)}`;
     const type = contentType || file?.type || 'application/octet-stream';
     await rpc('register_file', { path: full, gui: id }).catch((err) => { throw isOffline(err) ? new Error("Uploading needs an internet connection. Try again when you're online.") : err; });
+    await setAside(full, 'copy', false);
     const { error } = await files().upload(full, file, { upsert: true, contentType: type });
     if (error) throw storageError(error, 'Uploading');
     await keepFile(full, new Blob([file], { type }), guiInfo(store, id)?.group).catch(() => {});
@@ -1009,8 +1036,7 @@ const FILE_METHODS = {
     const full = cleanPath(path);
     if (!full.startsWith(`${info.me}/`)) throw new Error('You can only remove your own files');
     if (!(full in await rpc('allowed_files', { paths: [full], gui: id }))) throw new Error(`File not found: ${full}`);
-    const { error } = await files().remove([full]);
-    if (error) throw storageError(error, 'Removing files');
+    await setAside(full, 'move', true);
     await (await fileCache()).delete(fileKey(full));
     return full;
   },
@@ -1152,6 +1178,35 @@ function renderGroups() {
     on('[data-leave]', 'onclick', async () => { if (confirm(`Leave ${g.name}? You'll lose what others share there.${theirs(info.me)}`)) await online('remove_from_group', { group_id, username: info.me }); });
     on('[data-rename]', 'onclick', async () => { const name = prompt('New name', g.name)?.trim(); if (name && name !== g.name) await online('rename_group', { group_id, name }); });
     on('[data-delete]', 'onclick', async () => { if (confirm(`Delete ${g.name}?\n\nNothing in it is lost: everything goes back to whoever made it, private to them.`)) await online('delete_group', { group_id }); });
+  });
+}
+
+// What can be undone, newest first. An undo is a change too, so it then shows up here itself.
+async function renderChanges(show = 10) {
+  const box = main.querySelector('#changes');
+  if (!box) return;
+  let list;
+  try { list = await rpc('recent_changes', { max_changes: show + 1 }); } catch (err) {
+    box.innerHTML = `<span class="muted">${isOffline(err) ? 'Undo needs an internet connection.' : esc(err.message)}</span>`;
+    return;
+  }
+  const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  box.innerHTML = list.length ? `<ul class="changes">${list.slice(0, show).map((c, i) => `<li><span>${esc(c.what)}<small class="muted">${esc(when(c.at))} · ${c.by === info.me ? (c.agent ? 'your agent' : 'you') : `${esc(c.by ?? 'admin')}${c.agent ? "'s agent" : ''}`}</small></span><button data-undo="${i}" aria-label="Undo: ${esc(c.what)}">Undo</button></li>`).join('')}</ul>
+    ${list.length > show ? '<div class="row"><button data-more>Show more</button></div>' : ''}` : '<span class="muted">Nothing to undo.</span>';
+  box.querySelector('[data-more]')?.addEventListener('click', () => renderChanges(show + 30));
+  box.querySelectorAll('[data-undo]').forEach((b) => {
+    b.onclick = act(async () => {
+      const c = list[b.dataset.undo];
+      if (!confirm(`Undo this?\n\n${c.what}`)) return;
+      b.disabled = true;
+      try {
+        let out = null;
+        if (c.undo.fn === 'files') await restoreFile(c.undo.args.change); else out = await rpc(c.undo.fn, c.undo.args);
+        await store.sync();
+        info = { ...store.info, email: info.email };
+        toast(out?.note ?? (out?.skipped ? `${out.restored} row(s) put back; ${out.skipped} couldn't be` : 'Undone'), 4000);
+      } finally { renderGroups(); renderChanges(show); }
+    });
   });
 }
 

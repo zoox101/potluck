@@ -156,19 +156,24 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 | `urls` | `paths` (full paths) | `{links: {path: url}}` |
 | `list` | `folder?` (default: your own) | `{files: [...]}` |
 | `remove` | `paths` (your own) | `{removed: [...]}` |
+| `restore` | `change` (from `recent_changes`) | `{path}`: puts back a deleted or replaced file |
 
 ## Rules
 
 - Tables are named `owner.table`. You can only create tables under your own username, and only a table's owner changes its schema.
 - Every member of a table's group can read it and add rows to it. Each row has an owner (`owned_by`, the member who added it); only the owner can update or delete it, unless the table is shared (below). A table's owner can reassign rows to any member of its group with `set_row_owner`, and can edit others' rows only by assigning them to themselves first.
-- A table's owner can turn on three settings with `set_table_options` (`describe` shows them for each table):
-  - `history: true` keeps every row's earlier versions when it is edited or deleted, with who changed it and when (the newest 50 per row). `row_history` lists them and `restore_row` puts one back. Prefer editing rows in place over adding new rows to stand for new versions.
+- Tables (`describe` shows each one's settings; its owner changes `key` and `shared` with `set_table_options`):
+  - Every table keeps the earlier versions of its rows, with who changed them and when (the newest 50 per row). `row_history` lists them and `restore_row` puts one back. Prefer editing rows in place over adding new rows to stand for new versions.
   - `key: ['day']` (one or more columns) allows only one row per value: inserting a second row with the same value is refused. Edit the existing row instead (find it by its key).
-  - `shared: true` lets any member of its group edit and delete any row; rows keep their owner. Turn on history with it so nothing is lost.
+  - `shared: true` lets any member of its group edit and delete any row; rows keep their owner.
 - Every table gets `id`, `owned_by`, `created_at` and `updated_at` automatically; don't set them (`insert_row` accepts an `id`, which devices use for rows made offline; inserting an id that is already yours returns that row unchanged). To show who owns a row, use `_by` in pages; in SQL, join `app.users`: `select r.*, u.username from will.places r join app.users u on u.id = r.owned_by`.
 - To add information to someone else's table, create your own table that stores their row `id` (e.g. `kevin.votes.place_id` -> `will.places.id`) and match them up in the page.
 - Any member of a GUI's group can edit it: `update_gui_code` saves a new version (every version is kept) and `update_gui_metadata` changes its metadata. Before changing someone else's GUI, `get_gui` it, start from its current `code`, and keep the change to what was asked: other people use it, and it runs with each viewer's permissions. `get_gui` shows who saved the latest code version (`saved_by`) and who last changed anything (`updated_by`). Only a GUI's owner (its creator) can `delete_gui` it. `fork_gui` makes your own private copy, with its own empty tables. If a page uses a table from a group you aren't in, saving new code makes that table wait for approval again.
 - `drop_column` and `drop_table` refuse while a GUI uses the table; the error names those GUIs. Only pass `force: true` after checking with their owners.
+
+### Undo
+
+Edits and deletes of rows, new app code and settings, deleted apps, tables, columns and files, replaced files, moves between groups and changes to a group can all be undone. If you make a mistake, or the person wants something back, call `recent_changes` and make the call in the entry's `undo` (`fn: "files"` means the files function above). People can do the same under Settings. Look before undoing: a rows entry covers everything one member did to that table in that hour, so for less, use `undo_rows` with exact times or `restore_row`. Rows that were added aren't listed; delete them. Undoing something that shares data again needs the person to do it on the site.
 
 ## Functions
 
@@ -185,9 +190,12 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 | `update_row` | `table_name`, `id`, `data` | the updated row |
 | `delete_row` | `table_name`, `id` | the deleted row |
 | `set_row_owner` | `table_name`, `ids` (array), `username` (table owner only) | number of rows reassigned |
-| `set_table_options` | `table_name`, any of `history` (boolean), `key` (array of columns; `[]` removes it), `shared` (boolean) (table owner only) | `{table, history, key, shared}` |
+| `set_table_options` | `table_name`, any of `key` (array of columns; `[]` removes it), `shared` (boolean) (table owner only) | `{table, history, key, shared}` |
 | `row_history` | `table_name`, `id`, `max_versions?` (default 50) | `[{version, op, changed_by, changed_at, row}]`, newest first: the row before each edit (`op: 'update'`) or delete |
 | `restore_row` | `table_name`, `version` (from `row_history`) | the row, edited back (or added back with its old id if it was deleted) |
+| `recent_changes` | `max_changes?` (default 50) | `[{at, by, agent, what, undo: {fn, args}}]`, newest first: what can still be undone, and the call that does it |
+| `undo_change` | `change` (from `recent_changes`) | `{undone, note?}` |
+| `undo_rows` | `table_name`, `since`, `until?`, `username?` | `{restored, skipped}`: puts back every row edited or deleted in that time (by that member) |
 | `query` | `sql` (one read-only `SELECT`; use `owner.table` names), `gui?` (see only what that page may) | array of rows |
 | `sync_pull` | `since` (a change number, 0 for all), `max_changes?` | `{seq, more, changes: [{t, id, row}], users}`: rows changed since then (`row` is null once deleted); used by the site to sync devices |
 | `sync_table` | `table_name`, `ids?` | `{seq, rows}`: every row of the table, or just those ids |

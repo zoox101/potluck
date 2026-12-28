@@ -104,11 +104,7 @@ test('websites just work; a table from another group is asked for on screen', as
 
 test('files: an app gets only its own group\'s, even from this device\'s copy', async () => {
   await show(b, trip);
-  const path = await frame(b).evaluate(() => db.upload('x.txt', new Blob(['trip file'])).catch((e) => e.message));
-  // The mock has no storage upload; register and store it directly.
-  assert.ok(path);
-  await as(sam)('register_file', { path: 'sam/x.txt', gui: trip });
-  servers.stored.set('sam/x.txt', Buffer.from('trip file'));
+  assert.equal(await frame(b).evaluate(() => db.upload('x.txt', new Blob(['trip file']))), 'sam/x.txt');
   await as(sam)('register_file', { path: 'sam/own.txt' });
   servers.stored.set('sam/own.txt', Buffer.from('own'));
   const read = (page, p) => frame(page).evaluate(async (x) => { const r = (await db.call('file_urls', { paths: [x] }))[x]; return r instanceof Blob ? r.text() : r.error; }, p);
@@ -162,4 +158,52 @@ test('a copy: offered, taken, and empty', async () => {
   assert.deepEqual(await f.evaluate(() => db.rows('sam.hotels')), []);
   await f.evaluate(() => db.insert('sam.hotels', { name: 'Mine' }));
   assert.match(await f.evaluate(() => db.rows('alex.hotels').catch((e) => e.message)), /can't use/);
+});
+
+test('undo: a deleted table and app, and a replaced and a deleted file, come back from Settings', async () => {
+  const code = PAGE(`<ul id="l"></ul><script>db.live({ h: 'alex.undoable' }, ({ h }) => { l.innerHTML = h.map((x) => '<li>' + x.name).join(''); });</script>`);
+  await as(alex)('create_table', { name: 'undoable', columns: [{ name: 'name', type: 'text' }] });
+  await as(alex)('insert_row', { table_name: 'alex.undoable', data: { name: 'kept' } });
+  const { id } = await as(alex)('create_gui', { name: 'Undoable', code, reads: ['alex.undoable'] });
+  await a.goto(`${servers.webUrl}/#/`);
+  await a.waitForSelector('h1');
+  await sync(a);
+  await show(a, id);
+  await frame(a).waitForSelector('#l li');
+  const put = (text) => frame(a).evaluate((t) => db.upload('u.txt', new Blob([t])), text);
+  const read = () => frame(a).evaluate(async () => { const r = (await db.call('file_urls', { paths: ['alex/u.txt'] }))['alex/u.txt']; return r instanceof Blob ? r.text() : r.error; });
+  await put('one'); await put('two');
+  await frame(a).evaluate(() => db.removeFile('alex/u.txt'));
+  assert.match(await read(), /not found/i);
+  await as(alex)('delete_gui', { id });
+  await as(alex)('drop_table', { table_name: 'alex.undoable', force: true });
+  await a.goto(`${servers.webUrl}/#/`);
+  await a.waitForSelector('h1');
+  await sync(a);
+  assert.ok(!(await names(a)).includes('Undoable'));
+
+  const undo = async (what) => {
+    await a.goto(`${servers.webUrl}/#/settings`);
+    const item = a.locator('.changes li', { hasText: what }).first();
+    await item.waitFor();
+    if (what.startsWith('Deleted the table')) { await item.scrollIntoViewIfNeeded(); await shot(a, '7-undo'); }
+    const n = await a.locator('.changes li', { hasText: what }).count();
+    a.once('dialog', (d) => { assert.match(d.message(), /Undo this/); d.accept(); });
+    await item.locator('button').click();
+    // Undoing a replacement replaces the file again, so that can be undone in turn: the list doesn't get shorter.
+    if (what.startsWith('Replaced')) await a.locator('.toast', { hasText: 'Undone' }).last().waitFor();
+    else await a.waitForFunction(([t, c]) => [...document.querySelectorAll('.changes li')].filter((x) => x.textContent.includes(t)).length < c, [what, n]);
+    await a.goto(`${servers.webUrl}/#/`);
+  };
+  await undo('Deleted the table alex.undoable');
+  await undo('Deleted the app Undoable');
+  await undo('Deleted the file alex/u.txt');
+  await show(a, id);
+  await frame(a).waitForSelector('#l li');
+  assert.equal(await frame(a).locator('#l').textContent(), 'kept');
+  assert.equal(await read(), 'two');
+  await a.waitForFunction(() => !document.querySelector('.toast'));
+  await undo('Replaced the file alex/u.txt');
+  await show(a, id);
+  assert.equal(await read(), 'one');
 });

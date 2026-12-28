@@ -451,7 +451,7 @@ const inApp = (fn, arg) => appFrame().evaluate(fn, arg);
 test('rows: filtered, sorted and newest per key, as the server\'s SQL would', async () => {
   await db.call('create_table', { name: 'plan', columns: [{ name: 'day', type: 'date' }, { name: 'n', type: 'numeric' }, { name: 'who', type: 'text' }, { name: 'info', type: 'jsonb' }, { name: 'ok', type: 'boolean' }], group_id: group, gui: guiId }, { user: alex });
   const some = [['2026-12-20', 2, 'b'], ['2026-12-20', 10, 'a'], ['2026-12-19', null, 'c'], ['2026-12-21', 1.5, null], ['2026-12-19', 3, 'a'], [null, 2, 'B']];
-  for (const [day, n, who] of some) await db.call('insert_row', { table_name: 'alex.plan', data: { day, n, who, info: { day, list: [n] }, ok: n > 2 } }, { user: who === 'a' ? sam : alex });
+  for (const [day, n, who] of some) await db.call('insert_row', { table_name: 'alex.plan', data: { day, n, who, info: { day, list: [n] }, ok: n > 2 } }, { user: who === 'a' ? sam : alex }).then(() => new Promise((ok) => setTimeout(ok, 3))); // ids are in order only a millisecond apart
   await reopen();
   await syncNow();
   const same = async (options, sql) => {

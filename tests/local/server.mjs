@@ -124,8 +124,9 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
   const json = (res, status, body) => { res.writeHead(status, { ...cors, 'Content-Type': 'application/json' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
   const apiServer = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
-    let body = '';
-    for await (const chunk of req) body += chunk;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks), body = raw.toString();
     const url = new URL(req.url, 'http://x');
     const m = url.pathname.match(/^\/rest\/v1\/rpc\/([a-z_0-9]+)$/);
     if (m && req.method === 'POST') {
@@ -142,6 +143,24 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
       const allowed = await db.call('allowed_files', { paths }, { user: userFromToken(req.headers.authorization) }); // the storage rule
       return json(res, 200, paths.map((path) => (stored.has(path) && path in allowed
         ? { path, error: null, signedURL: `/object/sign/files/${path}?token=t` } : { path, error: 'Either the object does not exist or you do not have access to it', signedURL: null })));
+    }
+    // Members add, copy and move files within their own folder, as the storage policies allow; nobody deletes.
+    if (/^\/storage\/v1\/object\/(copy|move)$/.test(url.pathname) && req.method === 'POST') {
+      const { sourceKey: from, destinationKey: to } = JSON.parse(body);
+      const user = userFromToken(req.headers.authorization), own = (p) => p.startsWith(`${user?.username ?? user?.email?.split('@')[0]}/`);
+      if (!own(from) || !own(to)) return json(res, 400, { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' });
+      if (!stored.has(from)) return json(res, 400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+      if (stored.has(to)) return json(res, 400, { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' });
+      stored.set(to, stored.get(from));
+      if (url.pathname.endsWith('move')) stored.delete(from);
+      return json(res, 200, { Key: `files/${to}` });
+    }
+    if (url.pathname.startsWith('/storage/v1/object/files/') && req.method !== 'GET') {
+      if (req.method === 'DELETE') return json(res, 400, { statusCode: '403', error: 'Unauthorized', message: 'not allowed' });
+      const form = await new Response(raw, { headers: { 'Content-Type': req.headers['content-type'] } }).formData();
+      const path = decodeURIComponent(url.pathname.slice('/storage/v1/object/files/'.length));
+      stored.set(path, Buffer.from(await [...form.values()].find((v) => typeof v !== 'string').arrayBuffer()));
+      return json(res, 200, { Id: '1', Key: `files/${path}` });
     }
     if (url.pathname.startsWith('/storage/v1/object/sign/files/')) {
       const path = decodeURIComponent(url.pathname.slice('/storage/v1/object/sign/files/'.length));

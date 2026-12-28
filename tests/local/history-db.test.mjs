@@ -23,14 +23,14 @@ after(() => db?.end());
 
 const plans = async () => (await db.pool.query('select id, day::text, title from alex.plans order by id')).rows;
 
-test('existing tables are unchanged until their owner turns the settings on', async () => {
+test('existing tables keep history from the migration on, and nothing else changes', async () => {
   assert.equal((await plans()).length, 3);
   const t = (await as(alex)('describe')).tables.find((x) => x.table === 'alex.plans');
-  assert.equal(t.history, false);
+  assert.equal(t.history, true);
   assert.equal(t.key, null);
   const [first] = await plans();
   await as(alex)('update_row', { table_name: 'alex.plans', id: first.id, data: { title: 'edited, no history' } });
-  assert.deepEqual(await as(alex)('row_history', { table_name: 'alex.plans', id: first.id }), []);
+  assert.deepEqual((await as(alex)('row_history', { table_name: 'alex.plans', id: first.id })).map((h) => h.row.title), ['first try']);
 });
 
 test('only the owner can change a table\'s settings', async () => {
@@ -43,14 +43,14 @@ test('a key is refused while rows share it, and names the problem', async () => 
   await assert.rejects(as(alex)('set_table_options', { table_name: 'alex.plans', key: ['id'] }), /set automatically/);
 });
 
-test('with history on, edits and deletes keep the earlier versions', async () => {
-  const opts = await as(alex)('set_table_options', { table_name: 'alex.plans', history: true });
+test('edits and deletes keep the earlier versions', async () => {
+  const opts = await as(alex)('set_table_options', { table_name: 'alex.plans' });
   assert.deepEqual(opts, { table: 'alex.plans', history: true, key: null, shared: false });
   const [first, second] = await plans();
   await as(alex)('update_row', { table_name: 'alex.plans', id: second.id, data: { title: 'second, edited' } });
   await as(alex)('delete_row', { table_name: 'alex.plans', id: first.id });
   const h1 = await as(sam)('row_history', { table_name: 'alex.plans', id: first.id });
-  assert.equal(h1.length, 1);
+  assert.equal(h1.length, 2);
   assert.equal(h1[0].op, 'delete');
   assert.equal(h1[0].changed_by, 'alex');
   assert.equal(h1[0].row.title, 'edited, no history');
@@ -114,12 +114,8 @@ test('edits that change nothing add no version, and each row keeps its newest 50
   assert.equal(h[0].row.title, 'v53');
 });
 
-test('turning history off stops new versions; dropping the table clears its history', async () => {
-  await as(alex)('set_table_options', { table_name: 'alex.plans', history: false });
-  const row = (await plans())[0];
-  const n = (await as(alex)('row_history', { table_name: 'alex.plans', id: row.id })).length;
-  await as(alex)('update_row', { table_name: 'alex.plans', id: row.id, data: { title: 'no history now' } });
-  assert.equal((await as(alex)('row_history', { table_name: 'alex.plans', id: row.id })).length, n);
+test('history can\'t be turned off; a new table of the same name starts clean', async () => {
+  await assert.rejects(as(alex)('set_table_options', { table_name: 'alex.plans', history: false }), /keeps history/);
   await as(alex)('drop_table', { table_name: 'alex.plans' });
   const [{ count }] = (await db.pool.query(`select count(*)::int as count from app.row_history where table_name = 'alex.plans'`)).rows;
   assert.equal(count, 0);

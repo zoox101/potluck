@@ -9,6 +9,9 @@
 //   {action: "urls", paths: [...]}                  signed links (valid 24 h) -> {links: {path: url}}
 //   {action: "list", folder?}                       files in a folder (default: your own) -> {files: [...]}
 //   {action: "remove", paths: [...]}                delete your own files -> {removed: [...]}
+//   {action: "restore", change}                     undo a delete or a replacement (see recent_changes) -> {path}
+//
+// A deleted or replaced file is kept under <owner>/.trash, so that can be undone.
 //
 // Paths for upload/upload_url are relative to the caller's folder; everything else takes full paths
 // (`will/taiwan/101.jpg`). A file belongs to a group, like tables do: its app's (`gui`), `group_id`'s, or the
@@ -61,6 +64,19 @@ const allowedOf = async (rpc: Rpc, paths: string[]) => {
   return paths.filter((p) => p in allowed);
 };
 
+// Keep what is stored at `path` before it's deleted (moved aside) or replaced (copied aside).
+async function setAside(rpc: Rpc, path: string, how: "move" | "copy", removed: boolean) {
+  const [me, ...rest] = path.split("/");
+  const trash = `${me}/.trash/${crypto.randomUUID()}/${rest.join("/")}`;
+  const { error } = await bucket()[how](path, trash);
+  if (error) {
+    if (/not.?found/i.test(`${error.name} ${error.message}`)) return false; // nothing there yet
+    throw new Refusal(`The earlier file couldn't be kept, so nothing was changed: ${error.message}`);
+  }
+  await rpc("file_set_aside", { path, trash, removed });
+  return true;
+}
+
 async function handle(req: Request): Promise<unknown> {
   const rpc = caller(req);
   const me: string | null = (await rpc("describe", {}))?.me;
@@ -72,6 +88,7 @@ async function handle(req: Request): Promise<unknown> {
       if (typeof body.base64 !== "string") throw new Refusal("base64 is required");
       await rpc("register_file", { path, gui: body.gui ?? null, group_id: body.group_id ?? null });
       const bytes = Uint8Array.from(atob(body.base64), (c) => c.charCodeAt(0));
+      await setAside(rpc, path, "copy", false);
       const { error } = await bucket().upload(path, bytes, { upsert: true, contentType: body.contentType || "application/octet-stream" });
       if (error) throw new Refusal(error.message);
       return { path };
@@ -79,6 +96,7 @@ async function handle(req: Request): Promise<unknown> {
     case "upload_url": {
       const path = `${me}/${cleanPath(body.path)}`;
       await rpc("register_file", { path, gui: body.gui ?? null, group_id: body.group_id ?? null });
+      await setAside(rpc, path, "copy", false);
       const { data, error } = await bucket().createSignedUploadUrl(path, { upsert: true });
       if (error) throw new Refusal(error.message);
       return { path, url: data.signedUrl };
@@ -106,13 +124,20 @@ async function handle(req: Request): Promise<unknown> {
       const paths = ((body.paths || []) as unknown[]).map(cleanPath);
       const others = paths.filter((p) => !p.startsWith(`${me}/`));
       if (others.length) throw new Refusal(`You can only remove your own files (not ${others[0]})`, 403);
-      if (!paths.length) return { removed: [] };
-      const { error } = await bucket().remove(paths);
+      const removed: string[] = [];
+      for (const path of paths) if (await setAside(rpc, path, "move", true)) removed.push(path);
+      return { removed };
+    }
+    case "restore": {
+      const { path, trash } = await rpc("file_to_restore", { change: body.change });
+      await setAside(rpc, path, "move", false); // whatever has taken its place
+      const { error } = await bucket().copy(trash, path);
       if (error) throw new Refusal(error.message);
-      return { removed: paths };
+      await rpc("file_restored", { change: body.change });
+      return { path };
     }
     default:
-      throw new Refusal('Unknown action; use "upload", "upload_url", "urls", "list" or "remove"');
+      throw new Refusal('Unknown action; use "upload", "upload_url", "urls", "list", "remove" or "restore"');
   }
 }
 

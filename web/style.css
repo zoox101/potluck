@@ -184,3 +184,11 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .app-card .by .ico { width: 12px; height: 12px; vertical-align: -1px; }
 #asks { flex: none; margin: 10px; }
 #asks ul { margin: 0; padding-left: 20px; }
+
+/* ---------- undo ---------- */
+.changes { list-style: none; margin: 0; padding: 0; }
+.changes li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.changes li:last-child { border-bottom: 0; }
+.changes span { min-width: 0; overflow-wrap: anywhere; }
+.changes small { display: block; }
+.changes button { flex: none; min-height: 36px; }

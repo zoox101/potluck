@@ -58,21 +58,40 @@ async function find() {
   return kept.bulbs;
 }
 
+// A candle flickers here, not in the bulb: a walk between 30% and 90% with the odd dip, for an hour, then a steady 60%.
+const candles = new Map();
+function putOut(ips) { for (const ip of ips) { clearInterval(candles.get(ip)); candles.delete(ip); } }
+function flicker(ips) {
+  for (const ip of ips) {
+    const socket = dgram.createSocket('udp4').on('error', () => {}), until = Date.now() + 60 * 60_000;
+    let level = 60;
+    const timer = setInterval(() => {
+      const over = Date.now() > until, mine = candles.get(ip) === timer;
+      if (!mine) { clearInterval(timer); socket.close(); return; }
+      if (over) candles.delete(ip);
+      level = Math.random() < 0.08 ? 20 + Math.random() * 10 : Math.max(30, Math.min(90, level + (Math.random() - 0.5) * 35));
+      send(socket, ip, 'brightness', { value: over ? 60 : Math.round(level) });
+    }, 150);
+    candles.set(ip, timer);
+  }
+}
+
 // One entry per name: on if any of its bulbs is.
 function lights(bulbs) {
   const rank = (x) => (ORDER.indexOf(x) + 1) || 99;
   return [...groups(bulbs)].sort(([a], [b]) => rank(a) - rank(b)).map(([name, group]) => {
     const s = (group.find((b) => b.state?.on) ?? group.find((b) => b.state) ?? {}).state ?? null;
-    return { name, bulbs: group.length, ...(s ?? { on: false, unknown: true }) };
+    return { name, bulbs: group.length, candle: group.every((b) => candles.has(b.ip)), ...(s ?? { on: false, unknown: true }) };
   });
 }
 const named = (bulbs, light) => (light === 'all' ? bulbs : groups(bulbs).get(light) ?? []);
 
-async function set(light, cmd, data) {
+async function set(light, cmd, data, candle = false) {
   let bulbs = kept && Date.now() - kept.at < CACHE_MS ? kept.bulbs : [];
   if (!named(bulbs, light).length) bulbs = await find();
   const targets = named(bulbs, light), seen = new Set();
   if (!targets.length) throw new Error(`No light called "${light}" is on the network`);
+  putOut(targets.map((b) => b.ip));
   const ask = (socket) => { for (const b of targets) if (!seen.has(b.ip)) try { send(socket, b.ip, 'devStatus'); } catch { /* finished */ } };
   await exchange(900, (socket) => {
     for (const b of targets) send(socket, b.ip, cmd, data);
@@ -81,6 +100,7 @@ async function set(light, cmd, data) {
     const b = targets.find((x) => x.ip === from);
     if (c === 'devStatus' && b) { b.state = stateOf(d); b.at = Date.now(); seen.add(from); }
   }, () => seen.size === targets.length);
+  if (candle) flicker(targets.map((b) => b.ip));
   return { lights: lights(bulbs) };
 }
 const whole = (v, min, max, what) => { if (!Number.isInteger(v) || v < min || v > max) throw new Error(`${what} must be a whole number from ${min} to ${max}`); return v; };
@@ -100,6 +120,7 @@ export default {
         return set(a.light, 'colorwc', { color: { r: n >> 16, g: (n >> 8) & 255, b: n & 255 }, colorTemInKelvin: 0 });
       },
     },
+    candle: { description: 'Make a light flicker like a candle for an hour. Any other change stops it', changes: true, inputs: { light }, run: (a) => set(a.light, 'colorwc', { color: { r: 255, g: 120, b: 20 }, colorTemInKelvin: 0 }, true) },
     white: { description: 'Set a light to white, from 2000 (warm) to 9000 (cool) kelvin', changes: true, inputs: { light, kelvin: { type: 'number', required: true } }, run: (a) => set(a.light, 'colorwc', { color: { r: 0, g: 0, b: 0 }, colorTemInKelvin: whole(a.kelvin, 2000, 9000, 'kelvin') }) },
   },
 };

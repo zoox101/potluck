@@ -1254,31 +1254,23 @@ const FILE_METHODS = {
 
 // ---------- feedback ----------
 
-// Anyone can leave a note on an app: something to fix or add. Notes are rows in a shared table, so they sync like
-// any other data and can be written offline; agents read them there, fix the app and tick them off (see llms.txt).
-const FEEDBACK = 'will.feedback';
+// Anyone who sees an app can leave a note on it: something to fix or add. Notes are part of the app's own
+// description, so they work offline and go where it goes; agents read them there, fix the app and tick them off (see llms.txt).
 let feedback = { id: null, version: null, rows: [], ready: false };
 function watchFeedback(id, version) {
-  feedback = { id, version, rows: [], ready: false };
   const s = store;
-  if (!s || !/^[\w-]+$/.test(id)) return () => {};
-  const load = async () => {
-    try {
-      // The notes belong to one group, so only its apps have them: a private app's shouldn't be read by others.
-      if (guiInfo(s, id)?.group !== s.info?.tables?.find((t) => t.table === FEEDBACK)?.group) return;
-      const rows = await s.rows(FEEDBACK, { where: { gui_id: id }, sort: '-id' });
-      if (feedback.id !== id) return;
-      feedback.rows = rows;
-      feedback.ready = true;
-    } catch (err) {
-      if (feedback.id !== id) return;
-      feedback.ready = false; // no feedback table on this device yet
-    }
+  feedback = { id, version, rows: [], ready: false };
+  let was;
+  const load = () => {
+    const rows = s && guiInfo(s, id)?.feedback, now = JSON.stringify(rows);
+    if (feedback.id !== id || !rows || now === was) return;
+    was = now;
+    Object.assign(feedback, { rows, ready: true });
     drawFeedback();
   };
   load();
-  const unsub = s.subscribe(FEEDBACK, load);
-  return () => { unsub(); if (feedback.id === id) feedback = { id: null, version: null, rows: [], ready: false }; closeFeedbackPanel(); };
+  const unsub = s?.onInfo(load);
+  return () => { unsub?.(); if (feedback.id === id) feedback = { id: null, version: null, rows: [], ready: false }; closeFeedbackPanel(); };
 }
 function drawFeedback() {
   const button = topBar.querySelector('#feedback');
@@ -1315,7 +1307,7 @@ function drawFeedbackPanel(fresh = false) {
   const open = feedback.rows.filter((r) => !r.done), done = feedback.rows.filter((r) => r.done);
   const item = (r) => `<li${r.done ? ' class="done"' : ''}><label><input type="checkbox" data-fbdone="${esc(r.id)}"${r.done ? ' checked' : ''}>
       <span class="fb-note">${esc(r.note)}</span></label>
-      <small class="muted">${esc(r._by ?? 'someone')} · ${esc(ago(Date.parse(r.created_at)))}${r.version ? ` · v${esc(r.version)}` : ''}${r.path ? ` · ${esc(decodeSafe(r.path))}` : ''}</small></li>`;
+      <small class="muted">${esc(r.by ?? 'someone')} · ${esc(ago(Date.parse(r.at)))}${r.version ? ` · v${esc(r.version)}` : ''}${r.path ? ` · ${esc(decodeSafe(r.path))}` : ''}</small></li>`;
   panel.innerHTML = `
     <strong>Feedback on ${esc(name)}</strong>
     <span class="muted">Something to fix or add? Notes stay with the app until someone ticks them off.</span>
@@ -1334,11 +1326,11 @@ function drawFeedbackPanel(fresh = false) {
     const path = location.hash.split('/').slice(3).join('/');
     send.disabled = true;
     note.value = '';
-    await handle(store, 'insert_row', { table_name: FEEDBACK, data: { gui_id: feedback.id, note: text, path: path || null, version: Number(feedback.version) || null, done: false } });
+    await store.addFeedback(feedback.id, { note: text, path: path || null, version: Number(feedback.version) || null });
     toast('Thanks! Your note was added', 2000);
   });
   panel.querySelectorAll('[data-fbdone]').forEach((box) => (box.onchange = act(async () => {
-    await handle(store, 'update_row', { table_name: FEEDBACK, id: box.dataset.fbdone, data: { done: box.checked } });
+    await store.tickFeedback(Number(box.dataset.fbdone), box.checked);
   })));
 }
 const decodeSafe = (x) => { try { return decodeURIComponent(x); } catch { return x; } };

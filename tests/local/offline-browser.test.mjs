@@ -157,10 +157,7 @@ test('links between apps: open at a path, and back returns to the same place, al
 test('feedback: notes on an app, written offline, ticked off by anyone', async () => {
   const will = await db.addMember('will');
   await db.call('add_to_group', { group_id: group, username: 'will' }, { user: alex });
-  await db.call('create_table', { name: 'feedback', columns: [{ name: 'gui_id', type: 'text', required: true }, { name: 'note', type: 'text', required: true },
-    { name: 'path', type: 'text' }, { name: 'version', type: 'integer' }, { name: 'done', type: 'boolean' }], group_id: group }, { user: will });
-  await db.call('set_table_options', { table_name: 'will.feedback', history: true, shared: true }, { user: will });
-  await db.call('insert_row', { table_name: 'will.feedback', data: { gui_id: guiId, note: 'from will', done: false } }, { user: will });
+  await db.call('add_feedback', { gui_id: guiId, note: 'from will' }, { user: will });
   await syncNow();
   await page.goto(`${servers.webUrl}/#/gui/${guiId}`);
   await page.waitForSelector('#feedback:not([hidden])');
@@ -172,12 +169,12 @@ test('feedback: notes on an app, written offline, ticked off by anyone', async (
     await page.fill('#fbnote', 'the button is too small');
     await page.click('#fbsend');
     await page.waitForFunction(() => document.querySelector('#feedback .count')?.textContent === '2');
-    await page.locator('#feedbackpanel [data-fbdone]').last().check(); // will's note: the table is shared
+    await page.locator('#feedbackpanel [data-fbdone]').last().check(); // will's note: anyone who sees the app can
     await page.waitForFunction(() => document.querySelector('#feedback .count')?.textContent === '1');
   } finally { await context.setOffline(false); }
   await page.keyboard.press('Escape');
   await syncNow();
-  const rows = (await db.pool.query('select f.note, f.done, f.version, u.username from will.feedback f join app.users u on u.id = f.owned_by order by f.id')).rows;
+  const rows = (await db.pool.query('select f.note, f.done, f.version, u.username from app.feedback f join app.users u on u.id = f.by_user order by f.id')).rows;
   assert.deepEqual(rows.map((r) => [r.note, r.done, r.username]), [['from will', true, 'will'], ['the button is too small', false, 'alex']]);
   assert.equal(rows[1].version, 1);
   // Copying the link says so.
@@ -463,7 +460,7 @@ test('rows: filtered, sorted and newest per key, as the server\'s SQL would', as
   await same({ latest: 'day', sort: 'day' }, 'select * from (select distinct on (day) * from alex.plan order by day, id desc) q order by day');
   assert.deepEqual(await inApp(() => db.rows('alex.plan', { startsWith: { day: ['2026-12-19', '2026-12-21'] }, where: { who: 'c' }, columns: ['who', '_by', 'info.day', 'info.list.0'] })).then((r) => r.map(({ id, ...x }) => x)), [{ who: 'c', _by: 'alex', 'info.day': '2026-12-19', 'info.list.0': null }]);
   assert.deepEqual((await inApp(() => db.rows('alex.plan', { sort: 'id' }))).map((r) => r._by), ['alex', 'sam', 'alex', 'alex', 'sam', 'alex']);
-  assert.deepEqual((await inApp(() => db.users())).map((u) => u.username).filter((n) => n !== 'will').sort(), ['alex', 'sam']); // will: the feedback table's owner
+  assert.deepEqual((await inApp(() => db.users())).map((u) => u.username).filter((n) => n !== 'will').sort(), ['alex', 'sam']); // will: from the feedback test
   await assert.rejects(inApp(() => db.rows('alex.nothing')), /can't use alex\.nothing/);
   await assert.rejects(inApp(() => db.insert('alex.plan', { n: 'many' })), /n must be a number/);
   await assert.rejects(inApp(() => db.insert('alex.plan', { nope: 1 })), /column "nope" does not exist/);

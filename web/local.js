@@ -86,6 +86,18 @@ export function select(rows, { where, startsWith, latest, sort, limit } = {}) {
   return limit === undefined ? out : out.slice(0, limit);
 }
 
+// describe() with a feedback note written on this device put in (or put in again: the server may not have it yet).
+function withNote(info, { method, args }) {
+  for (const g of info?.guis ?? []) {
+    const list = g.feedback ?? [];
+    if (method === 'update_feedback') g.feedback = list.map((n) => (n.id === args.id ? { ...n, done: args.done } : n));
+    else if (g.id === args.gui_id && !list.some((n) => n.id === args.id)) {
+      g.feedback = [{ id: args.id, note: args.note, by: info.me, at: new Date().toISOString(), done: false, path: args.path, version: args.version }, ...list];
+    }
+  }
+  return info;
+}
+
 export class Store {
   // rpc(fn, args, {timeout}) calls the API, throwing errors marked `offline` for network failures.
   constructor({ uid, rpc }) {
@@ -126,6 +138,21 @@ export class Store {
       console.warn('[potluck] home screen not kept', err);
     }
     if (localStorage.getItem(this.homeKey) === waiting) localStorage.removeItem(this.homeKey); else this.syncSoon();
+  }
+
+  // Notes on apps: shown here at once, and sent from the outbox like any write.
+  addFeedback(gui_id, note) { return this.#note('add_feedback', { gui_id, ...note, id: newId() }); }
+  tickFeedback(id, done) { return this.#note('update_feedback', { id, done }); }
+  async #note(method, args) {
+    try {
+      await this.#write(async (tx) => { tx.objectStore('outbox').add({ method, args, t: 'feedback', ids: [] }); });
+      this.#setStatus({ pending: this.status.pending + 1 });
+    } catch (err) {
+      if (!isStorageError(err)) throw err;
+      await this.rpc(method, args);
+    }
+    this.#keepInfo(withNote(structuredClone(this.info), { method, args }));
+    this.syncSoon();
   }
 
   // Has every table been downloaded to this device once, and is anything waiting to be sent?
@@ -551,6 +578,7 @@ export class Store {
   // that as a change to their rows), and forget those dropped or no longer shared with this member.
   async #reconcile() {
     const info = await this.rpc('describe');
+    for (const e of await this.#read((tx) => done(tx.objectStore('outbox').getAll()))) if (e.t === 'feedback') withNote(info, e);
     this.#keepInfo(info);
     const now = Object.fromEntries(info.tables.map((t) => [t.table, t.columns.map((c) => `${c.name} ${c.type}`).join(', ')]));
     const known = await this.#read((tx) => done(tx.objectStore('meta').get('tables')));

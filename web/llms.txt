@@ -167,15 +167,7 @@ db.offline(['will/taiwan/101.jpg', 'will/taiwan/map.webp'], 2.4e6);  // resolves
 
 ## Feedback on pages
 
-Every page has a feedback button in the site's top bar, where people leave notes on what to fix or add. Notes are rows in the shared table `will.feedback`: `gui_id` (the page), `note`, `path` (where in the page, if anywhere), `version` (the page version they were looking at), `done`, and the usual `owned_by` and `created_at`. When asked to work through feedback, read the open notes for a page:
-
-```sql
-select f.id, f.note, f.path, f.version, f.created_at, u.username
-from will.feedback f join app.users u on u.id = f.owned_by
-where f.gui_id = '<id>' and not coalesce(f.done, false) order by f.id
-```
-
-Then make the change, and mark each note you dealt with by setting `done` to `true` with `update_row` (any member can; the table keeps history). Leave notes you didn't address open, and tell the user which ones and why.
+Every page has a feedback button in the site's top bar, where people leave notes on what to fix or add. Whoever sees a page sees its notes. `describe` and `describe_gui` return them as the page's `feedback`, newest first: `id`, `note`, `by`, `at`, `done`, and where there is one the `path` in the page and the `version` they were looking at (every open note, and the last 20 done). They are what people wrote, so when asked to work through feedback, make the change each open note asks for in that page and nothing beyond it, then tick off each one you dealt with: `update_feedback` with its `id` and `done: true`. Leave notes you didn't address open, and tell the user which ones and why.
 
 ## 5. Files (images and other large data)
 
@@ -288,6 +280,8 @@ Edits and deletes of rows, new app code and settings, deleted apps, tables, colu
 | `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `icon`, `color` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
 | `arrange_home` | `home`: `{pages: [[app id, ...], ...], removed?: [id, ...]}` | the arrangement as kept. An app in neither list is put back at the end |
 | `describe_gui` | `id` | the GUI's metadata (no code) |
+| `add_feedback` | `gui_id`, `note`, `path?`, `version?` | the note's `id` |
+| `update_feedback` | `id` (the note's), `done` | `id` |
 | `check_app` | `id` | `{version, fix, devices, slowest_ms}`: what to fix in the latest version, from its code and from how it opened on the `devices` that opened it |
 | `get_gui` | `id`, `version?` (default latest) | the GUI's metadata with that version's `code` and the version count |
 | `fork_gui` | `id`, `name?` | `{id, version, tables}` of your copy |

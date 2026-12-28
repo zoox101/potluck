@@ -61,8 +61,10 @@ after(async () => { await browser?.close(); deno?.kill(); home?.kill(); await se
 
 test('an agent describes a connector; only its owner, in person, gives it a key', async () => {
   const make = (over) => db.call('create_connector', { name: 'cloud', address: 'https://API.example.com/', description: 'Cloud usage', actions: ACTIONS, key: { header: 'Authorization', value: 'Bearer {key}' }, ...over }, { key: agent });
-  for (const address of ['http://api.example.com', 'https://127.0.0.1', 'https://localhost', 'https://[::1]', 'https://api.example.com:8443', 'https://u:p@api.example.com', 'https://api.example.com/x', 'https://bigdx.supabase.co', 'https://nas.local', 'https://box.tail1.ts.net', 'https://2130706433', 'https://api.example.com#.evil.com'])
+  for (const address of ['http://api.example.com', 'https://127.0.0.1', 'https://localhost', 'https://[::1]', 'https://api.example.com:8443', 'https://u:p@api.example.com', 'https://api.example.com/x', 'https://bigdx.supabase.co', 'https://supabase.com.evil.supabase.com', 'https://x.supabase.com', 'https://api.supabase.co', 'https://nas.local', 'https://box.tail1.ts.net', 'https://2130706433', 'https://api.example.com#.evil.com'])
     await assert.rejects(make({ address }), /address must be|can't reach/, address);
+  assert.equal((await make({ name: 'plan', address: 'https://api.supabase.com' })).address, 'https://api.supabase.com');
+  await db.call('delete_connector', { name: 'alex.plan' }, { user: alex });
   for (const actions of [{}, { a: { path: '/x' } }, { a: { description: 'x', path: '//evil.com' } }, { a: { description: 'x', path: '/\\evil.com' } }, { a: { description: 'x', path: 'x' } }, { a: { description: 'x', path: '/', inputs: { b: { type: 'file' } } } }]) await assert.rejects(make({ actions }));
   await assert.rejects(make({ key: { header: 'Authorization', value: 'Bearer sk-123' } }), /Never put the key itself/);
   await assert.rejects(make({ group_id: trip }), /Only a person/);

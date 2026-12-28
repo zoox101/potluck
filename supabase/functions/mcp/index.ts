@@ -89,12 +89,17 @@ async function guideText() {
 async function guide(topic?: string) {
   const parts = (await guideText()).split(/\n(?=## )/).slice(1).filter((p) => !/^## .*(agent key|Call the API)/i.test(p));
   const title = (p: string) => p.split("\n")[0].replace(/^## (\d+\. )?/, "");
+  if (topic?.toLowerCase() === "starter") {
+    const res = await fetch(`${SITE}starter.html`);
+    if (!res.ok) throw new Refused("The starter couldn't be read; try again");
+    return res.text();
+  }
   if (!topic) {
-    return `Potluck's guide. Read "Add a page" before building or changing an app, and others as needed, by calling guide with a topic:\n${parts.map((p) => `- ${title(p)}`).join("\n")}\n
+    return `Potluck's guide. Read "Add a page" before building or changing an app, and others as needed, by calling guide with a topic:\n- starter (the page to start a new app from: read it, change it, pass it to create_app)\n${parts.map((p) => `- ${title(p)}`).join("\n")}\n
 The guide describes API functions; use the tool of the same purpose, or \`call\` with the function's name and arguments. The files API is the \`files\` tool.`;
   }
   const hit = parts.filter((p) => title(p).toLowerCase().includes(topic.toLowerCase()));
-  if (!hit.length) throw new Refused(`No topic like "${topic}". Topics: ${parts.map(title).join("; ")}`);
+  if (!hit.length) throw new Refused(`No topic like "${topic}". Topics: starter; ${parts.map(title).join("; ")}`);
   return hit.join("\n");
 }
 
@@ -118,12 +123,12 @@ const TOOLS: Record<string, Tool> = {
     run: (k, a) => rpc(k, "get_gui_lines", a),
   },
   edit_app: {
-    description: "Change part of an app's code. Each edit replaces a text that appears exactly once. Saves a new version; every version is kept and can be undone.", annotations: WRITE,
+    description: "Change part of an app's code. Each edit replaces a text that appears exactly once. Saves a new version; every version is kept and can be undone. If the reply has `fix`, fix those too.", annotations: WRITE,
     props: { id, base_version: { type: "integer", description: "The version you read" }, edits: { type: "array", items: { type: "object", properties: { old: S("Exact text now in the code, without line numbers"), new: S("What replaces it") }, required: ["old", "new"] } }, reads },
     required: ["id", "base_version", "edits"], run: (k, a) => rpc(k, "edit_gui_code", a),
   },
   create_app: {
-    description: "Add an app: one self-contained HTML page. Read the guide's \"Add a page\" first. It starts private to the person.", annotations: WRITE,
+    description: "Add an app: one self-contained HTML page. Read the guide's \"Add a page\" first and begin with its \"starter\". It starts private to the person. If the reply has `fix`, fix those with edit_app.", annotations: WRITE,
     props: { name: S("Its name"), code: S("The whole HTML document"), description: S("One line about it"), reads, icon: S("A Lucide icon name, e.g. list-checks"), color: S("A hex color") }, required: ["name", "code", "description", "icon"],
     run: async (k, a) => { const r = await rpc(k, "create_gui", a); return { ...r, open: `${SITE}#/gui/${r.id}` }; },
   },
@@ -139,7 +144,7 @@ const TOOLS: Record<string, Tool> = {
     required: ["action"], run: (k, a) => post(`${API}/functions/v1/files`, k, a),
   },
   call: {
-    description: "Any other function in the guide's \"Functions\" list: update_row, delete_row, add_column, update_gui_metadata, recent_changes, undo_change and more.", annotations: ANY,
+    description: "Any other function in the guide's \"Functions\" list: update_row, delete_row, add_column, update_gui_metadata, check_app, recent_changes, undo_change and more.", annotations: ANY,
     props: { function: S("The function's name"), args: { type: "object", description: "Its arguments, by name" } }, required: ["function"],
     run: async (k, a) => {
       const listed = new Set([...(await guideText()).matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]));

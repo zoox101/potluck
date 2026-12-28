@@ -3,9 +3,10 @@ import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=dev';
 import { SDK, ALLOWED } from './sdk.js?v=dev';
 import { Store, isOffline, offlineError, fetchWithTimeout } from './local.js?v=dev';
 
-// The service worker keeps the shell's files so the site opens with no connection (see sw.js). A new
-// version downloads in the background while the site is in use and takes over at the next start: if one
-// is waiting now, at startup, switch to it and reload once, before anything is in use.
+// The service worker keeps the shell's files so the site opens with no connection (see sw.js). A new version
+// downloads in the background and takes over at once, but this page keeps running what it started with: the next
+// start has the new one, and until then the top bar offers it. Nothing reloads unless the person asks.
+let newShell = false;
 if ('serviceWorker' in navigator) {
   const hadWorker = !!navigator.serviceWorker.controller;
   // First visit: libraries loaded from the CDN before the worker took over are fetched again through it, to keep them for offline use.
@@ -29,17 +30,15 @@ if ('serviceWorker' in navigator) {
     if (navigator.serviceWorker.controller) for (const url of seen) fetchToKeep(url);
   };
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadWorker) return location.reload();
+    if (hadWorker) { newShell = true; return drawShellVersion(); }
     keep(performance.getEntriesByType('resource').map((e) => e.name));
   });
-  navigator.serviceWorker.getRegistration().then((reg) => {
-    if (hadWorker && reg?.waiting) reg.waiting.postMessage('activate');
-    else return navigator.serviceWorker.register('sw.js').then((r) => {
-      shellReg = r;
-      // A version found while the site is open waits; the Potluck top bar offers it (drawShellVersion).
-      r.addEventListener('updatefound', () => r.installing?.addEventListener('statechange', () => drawShellVersion()));
-    }).catch((err) => console.warn('[potluck] no offline shell', err));
-  });
+  navigator.serviceWorker.register('sw.js').then((r) => {
+    shellReg = r;
+    const takeOver = () => { if (hadWorker) r.waiting?.postMessage('activate'); drawShellVersion(); };
+    r.addEventListener('updatefound', () => r.installing?.addEventListener('statechange', takeOver));
+    if (r.waiting) takeOver();
+  }).catch((err) => console.warn('[potluck] no offline shell', err));
 }
 
 // Sign-in links come back as ?login=<email>, plus #error_code=... when the link had expired or was
@@ -72,6 +71,10 @@ const timedFetch = (input, init = {}) => fetch(input, { ...init, signal: init.si
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { global: { fetch: timedFetch } });
 const withTimeout = (promise, ms = TIMEOUT) => Promise.race([promise, new Promise((_, fail) => setTimeout(() => fail(offlineError('Timed out')), ms))]);
 const main = document.getElementById('main');
+// iPhones zoom in on small text fields and stay zoomed. This stops that, in apps too; pinching still zooms.
+if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+  document.querySelector('meta[name=viewport]').content += ', maximum-scale=1';
+}
 const topBar = document.getElementById('top');
 const drawer = document.getElementById('drawer');
 let cleanup = () => {};
@@ -118,28 +121,42 @@ function showError(err) {
 
 const ICONS = 'https://cdn.jsdelivr.net/npm/lucide-static@0.460.0/icons/';
 const ICON_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const icon = (name) => `<span class="ico" style="--icon:url(${ICONS}${name}.svg)" aria-hidden="true"></span>`;
+// Icons used before are kept as text, so they are drawn with the page instead of appearing a moment later.
+const icons = (() => { try { return JSON.parse(localStorage.getItem('potluck:icons')) ?? {}; } catch { return {}; } })();
+const fetching = new Map(); // icon name -> Promise<does it exist>
+function keepIcon(name) {
+  if (icons[name]) return Promise.resolve(true);
+  if (!fetching.has(name)) {
+    fetching.set(name, fetch(`${ICONS}${name}.svg`).then(async (r) => {
+      if (!r.ok) return false;
+      icons[name] = (await r.text()).replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim();
+      try { localStorage.setItem('potluck:icons', JSON.stringify(icons)); } catch {}
+      return true;
+    }).catch(() => { fetching.delete(name); return false; }));
+  }
+  return fetching.get(name);
+}
+const icon = (name) => {
+  if (!icons[name]) keepIcon(name);
+  const url = icons[name] ? `data:image/svg+xml,${encodeURIComponent(icons[name]).replace(/['()]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}` : `${ICONS}${name}.svg`;
+  return `<span class="ico" style="--icon:url('${url}')" aria-hidden="true"></span>`;
+};
 
 // Apps without a color get a stable one picked from their name.
 const PALETTE = ['#2f6fd6', '#d65a31', '#2e9d6a', '#8a4fd6', '#d6a531', '#d63f7a', '#2c9ab0', '#6b7a2e'];
 const colorFor = (g) => g.color || PALETTE[[...g.name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % PALETTE.length];
 
 // An app's tile shows its initial until its icon is confirmed to exist (unknown names 404).
-const known = new Map(); // icon name -> Promise<boolean>
-const iconExists = (name) => {
-  if (!known.has(name)) known.set(name, fetch(`${ICONS}${name}.svg`).then((r) => r.ok, () => false));
-  return known.get(name);
-};
 function tile(g, size = '') {
   const initial = esc([...(g.name || '?').trim()][0]?.toUpperCase() ?? '?');
   const name = ICON_RE.test(g.icon ?? '') ? g.icon : '';
-  return `<span class="tile ${size}" style="--c:${colorFor(g)}" data-icon="${name}">${initial}</span>`;
+  return `<span class="tile ${size}" style="--c:${colorFor(g)}" data-icon="${icons[name] ? '' : name}">${icons[name] ? icon(name) : initial}</span>`;
 }
 function hydrateTiles(root) {
   root.querySelectorAll('.tile[data-icon]:not([data-icon=""])').forEach(async (el) => {
     const name = el.dataset.icon;
     el.removeAttribute('data-icon');
-    if (await iconExists(name)) el.innerHTML = icon(name);
+    if (await keepIcon(name)) el.innerHTML = icon(name);
   });
 }
 
@@ -223,6 +240,8 @@ async function signOut() {
   const s = store;
   store = null;
   await s?.wipe();
+  localStorage.removeItem('potluck:icons');
+  for (const name of Object.keys(icons)) delete icons[name];
   const { error } = await withTimeout(sb.auth.signOut()).catch((err) => ({ error: err }));
   if (error) localStorage.removeItem(sb.auth.storageKey);
   location.hash = '#/';
@@ -602,13 +621,22 @@ async function renderKeys() {
 
 // Apps open from the copy kept on this device; one not kept yet is downloaded first.
 // `path` is what follows the id in the address: the place inside the app a link points to.
+// An app is shown once it has drawn its content (it says so, see sdk.js), so there is no blank or half-drawn page
+// first; one that takes longer than this is shown as it is.
+const REVEAL = 250;
 async function renderGui(id, turn, path) {
-  const listed = info.guis.find((g) => g.id === id);
+  const opened = performance.now();
+  let listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
   store.warm(id);
   let gui = await store.gui(id);
+  const kept = !!gui;
   if (!gui) {
-    try { gui = await store.fetchGui(id); } catch (err) {
+    try {
+      gui = await store.fetchGui(id);
+      // New since the last sync, such as a link an agent just gave: the device has to hear which tables it uses.
+      if (!guiInfo(store, id)) { await withTimeout(store.sync()).catch(() => {}); if (turn === renders && store.info) info = { ...store.info, email: info.email }; }
+    } catch (err) {
       if (turn !== renders) return;
       if (!isOffline(err)) throw err;
       main.innerHTML = `<div class="login"><h2>Not on this device yet</h2>
@@ -619,6 +647,7 @@ async function renderGui(id, turn, path) {
     }
   }
   if (turn !== renders) return;
+  listed = guiInfo(store, id) ?? listed;
   const meta = listed ?? gui;
   renderTop(meta.name, meta, String(gui.version));
   document.title = `${meta.name} · Potluck`;
@@ -627,8 +656,15 @@ async function renderGui(id, turn, path) {
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation');
   frame.title = meta.name;
+  frame.className = 'opening';
   main.append(frame);
-  const unbridge = bridge(frame, id);
+  const reveal = () => frame.classList.remove('opening');
+  setTimeout(reveal, REVEAL);
+  let ms = null;
+  const unbridge = bridge(frame, id, {
+    drawn() { if (ms === null) ms = Math.round(performance.now() - opened); reveal(); },
+    seen(report) { reportApp(id, gui.version, { ...report, ms: kept && !document.hidden ? ms : null }); },
+  });
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
   cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
@@ -674,11 +710,10 @@ function watchAppVersion(id, running) {
   return store.onStatus(() => { check(); });
 }
 
-// The site itself: a new deploy installs in the background and waits; Update switches to it (and reloads).
+// The site itself: a new deploy installs in the background; Update reloads into it.
 function drawShellVersion() {
   if (!topBar.querySelector('#verstate') || location.hash.replace(/^#\/?/, '') !== '') return;
-  const waiting = navigator.serviceWorker?.controller && shellReg?.waiting;
-  if (waiting) setVersionState('update', 'A new version of Potluck is ready: tap to update', () => shellReg.waiting?.postMessage('activate'));
+  if (newShell) setVersionState('update', 'A new version of Potluck is ready: tap to update', () => location.reload());
   else if (shellReg?.installing) setVersionState('pending', 'A new version of Potluck is downloading');
   else setVersionState(checked());
 }
@@ -718,8 +753,19 @@ addEventListener('hashchange', () => {
   history.replaceState({ ...history.state, linked: true }, '', location.href);
 });
 
+// How an app opened on this device, once per version, for the agents that work on it (check_app).
+function reportApp(id, version, { width, too_wide, widest, error, ms }) {
+  const key = `potluck:reported:${store.uid}`;
+  let sent = {};
+  try { sent = JSON.parse(localStorage.getItem(key)) ?? {}; } catch {}
+  const mark = `${version}${error ? ' error' : ''}`;
+  if (sent[id] === mark || !navigator.onLine) return;
+  rpc('report_app', { id, version, report: { width, too_wide, widest, error, ms } })
+    .then(() => localStorage.setItem(key, JSON.stringify({ ...sent, [id]: mark })), () => {});
+}
+
 // Relay a GUI's db calls to the device copy, and its subscriptions to the device copy's change events.
-function bridge(frame, id) {
+function bridge(frame, id, on = {}) {
   const s = store;
   const unsubs = [];
   let opening = true;
@@ -742,6 +788,8 @@ function bridge(frame, id) {
       history.replaceState(history.state, '', `${location.hash.split('/').slice(0, 3).join('/')}${m.path ? `/${encodeURIComponent(m.path)}` : ''}`);
       rememberPlace(s.uid);
     }
+    if (m.type === 'drawn') on.drawn?.();
+    if (m.type === 'seen') on.seen?.(m.report ?? {});
     if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');
     if (m.type === 'geo-watch') watchLocation(m.sub, !!m.precise);
     if (m.type === 'geo-stop') stopLocation(m.sub);

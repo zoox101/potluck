@@ -58,6 +58,28 @@ export const SDK = `<script>
     parent.postMessage({ type: 'open', hash }, '*');
     if (window.__potluckShell) try { window.open(window.__potluckShell + hash, '_top'); } catch {}
   });
+  // Tell the shell when the page has drawn its content, then how that went (see renderGui and reportApp).
+  let drawn = false, error = null;
+  const failed = (e) => { const t = String(e?.message ?? e); if (!error && t !== 'undefined' && !/ResizeObserver loop|connection|could not reach/i.test(t)) error = t.slice(0, 200); };
+  addEventListener('error', (e) => { if (e.message) failed(e.error ?? e.message); });
+  addEventListener('unhandledrejection', (e) => failed(e.reason));
+  const showing = () => {
+    if (drawn) return;
+    drawn = true;
+    parent.postMessage({ type: 'drawn' }, '*');
+    setTimeout(() => {
+      const width = innerWidth, too_wide = Math.max(0, document.documentElement.scrollWidth - width);
+      let widest = null, right = width + 1;
+      if (too_wide > 1) for (const el of [...document.body.querySelectorAll('*')].slice(0, 5000)) {
+        const r = el.getBoundingClientRect().right + scrollX;
+        if (r > right) { right = r; widest = el.tagName.toLowerCase() + (el.id ? '#' + el.id : typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/)[0] : ''); }
+      }
+      parent.postMessage({ type: 'seen', report: { width, too_wide: too_wide > 1 ? too_wide : 0, widest, error } }, '*');
+    }, 3000);
+  };
+  let reading = 0; // reads the page is waiting for: it has drawn when none is left
+  const settle = (n) => { reading += n; if (!reading) setTimeout(() => { if (!reading) showing(); }, 0); };
+  addEventListener('load', () => settle(0));
   const asPair = (x) => (Array.isArray(x) ? [x[0], x[1] || {}] : [x, {}]);
   const rowsOf = (wanted) => call('rows', { wanted: Object.fromEntries(Object.entries(wanted).map(([k, v]) => [k, asPair(v)])) });
   const subscribe = (table, fn) => { const sub = ++n; subs[sub] = fn; parent.postMessage({ type: 'subscribe', sub, table }, '*'); return () => { delete subs[sub]; }; };
@@ -70,11 +92,15 @@ export const SDK = `<script>
     // Rows of a table from this device, at once: db.rows('will.places', {where: {city: 'Taipei'}, sort: '-id', limit: 20}).
     // {latest: 'key'} keeps the newest row per value, {startsWith: {key: 'vote:'}} those that start so, {columns: ['name']} only
     // those columns (and id). Every row has its owner's username as _by.
-    rows: (table, options) => rowsOf({ rows: [table, options] }).then((r) => r.rows),
+    rows(table, options) {
+      settle(1);
+      return rowsOf({ rows: [table, options] }).then((r) => r.rows).finally(() => settle(-1));
+    },
     // fn({places, votes}) now and after every change to those tables, by anyone:
     // db.live({places: 'will.places', votes: ['kevin.votes', {latest: ['place_id', 'owned_by']}]}, draw). Returns a stop function.
     live(wanted, fn) {
-      let stopped = false, busy = false, again = false, timer = 0;
+      let stopped = false, busy = false, again = false, timer = 0, first = true;
+      settle(1);
       const load = async () => {
         if (busy) { again = true; return; }
         busy = true;
@@ -82,9 +108,11 @@ export const SDK = `<script>
           const rows = await rowsOf(wanted);
           if (!stopped) await fn(rows);
         } catch (err) {
+          failed(err);
           console.error('[db.live]', err); // tried again at the next change, or when the tables arrive
         } finally {
           busy = false;
+          if (first) { first = false; settle(-1); }
           if (again && !stopped) { again = false; load(); }
         }
       };

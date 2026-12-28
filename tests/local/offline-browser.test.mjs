@@ -360,17 +360,15 @@ test('a new deploy takes over on the next visit, not mid-visit', async () => {
   await page.goto(`${servers.webUrl}/#/`);
   await page.reload(); // browsers check for a new version when the site is loaded
   await page.waitForSelector('.app-card');
-  await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.waiting, null, { timeout: 15000 });
+  await page.evaluate(() => { window.__same = true; });
+  await page.waitForSelector('#appupdate', { timeout: 15000 }); // offered, not forced
+  assert.ok(await page.evaluate(() => window.__same), 'the page was not reloaded');
   assert.match(await page.evaluate(() => [...document.scripts].map((s) => s.src).join(' ')), /v=test1/, 'still the installed version');
-  // Later starts (here: new tabs) switch to it before anything is in use. Chromium sometimes drops a
-  // downloaded version when its last tab closes and downloads it again, so allow a few starts.
-  for (let start = 0; start < 5; start++) {
-    await page.close();
-    page = await context.newPage();
-    await page.goto(`${servers.webUrl}/#/`);
-    const switched = await page.waitForFunction(() => [...document.scripts].some((s) => s.src.includes('v=test2')), null, { timeout: 4000 }).then(() => true, () => false);
-    if (switched) break;
-  }
+  // The next start (here: a new tab) has it from the first moment.
+  const old = page;
+  page = await context.newPage();
+  await old.close();
+  await page.goto(`${servers.webUrl}/#/`);
   await page.waitForSelector('.app-card');
   assert.match(await page.evaluate(() => [...document.scripts].map((s) => s.src).join(' ')), /v=test2/);
 });

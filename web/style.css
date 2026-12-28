@@ -41,6 +41,9 @@ body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); 
 .tile { --c: var(--accent); flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
         border-radius: 8px; color: var(--c); background: color-mix(in srgb, var(--c) 15%, var(--panel)); font-weight: 600; font-size: 14px; }
 .tile .ico { width: 60%; height: 60%; }
+.tile.of-group { box-shadow: inset 0 0 0 2px var(--g); } /* the color of the app's group */
+.group-name { display: flex; align-items: center; gap: 8px; } .group-name i { width: 20px; height: 20px; border-radius: 6px; }
+.group-name input { width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; background: none; cursor: pointer; }
 .tile.lg { width: 56px; height: 56px; border-radius: 14px; font-size: 24px; }
 .tile.sm { width: 24px; height: 24px; border-radius: 6px; font-size: 12px; }
 
@@ -93,7 +96,7 @@ h2 { font-size: 16px; margin: 8px 0 4px; }
 body:has(.home) { height: 100dvh; min-height: 0; }
 main:has(.home), main:has(.home) > #main { min-height: 0; }
 main:has(.home) { max-width: 760px; padding: 8px 0 0; }
-.home { flex: 1; display: flex; flex-direction: column; min-height: 0; user-select: none; -webkit-user-select: none; }
+.home { position: relative; --pull: 0px; flex: 1; display: flex; flex-direction: column; min-height: 0; user-select: none; -webkit-user-select: none; }
 .home-pages { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; container-type: size; scroll-snap-type: x mandatory; scrollbar-width: none; }
 .home-pages::-webkit-scrollbar { display: none; }
 .home-track { --row: clamp(98px, 100cqh / var(--rows), 132px); position: relative; display: flex; height: calc(var(--row) * var(--rows)); min-width: max-content; }
@@ -108,32 +111,37 @@ main:has(.home) { max-width: 760px; padding: 8px 0 0; }
 .home-app .new { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
 .home-app .marks { position: absolute; top: 52px; left: calc(50% + 16px); border-radius: 50%; background: var(--bg); }
 .home-x { position: absolute; top: 0; left: calc(50% - 44px); display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; background: none; }
-.home-x[hidden], .home-buttons[hidden], .home-about[hidden] { display: none; }
+.home-x[hidden], .home-search[hidden], .home-foot [hidden] { display: none; }
 .home-x .ico { width: 22px; height: 22px; margin: 0; background: var(--panel); -webkit-mask-size: 14px; mask-size: 14px; }
 .home-x::before { content: ''; grid-area: 1 / 1; width: 22px; height: 22px; border-radius: 50%; background: var(--muted); }
 .home-x .ico { grid-area: 1 / 1; z-index: 1; }
 .arranging .home-app { transition: left .2s, top .2s; }
 .arranging .home-app .tile { animation: jiggle .28s ease-in-out infinite alternate; }
 .arranging .home-app:nth-child(odd) .tile { animation-delay: -.14s; }
-.home-app.chosen .tile { box-shadow: 0 0 0 2px var(--accent); }
 .arranging .home-app.lifted { z-index: 5; transition: none; cursor: grabbing; }
 .home-app.lifted a { transform: scale(1.12); opacity: .92; }
 @container (height < 560px) { .home-app a { gap: 3px; padding-top: 5px; } .home-app .tile { width: 54px; height: 54px; } .home-app .marks { top: 44px; } }
 @keyframes jiggle { from { transform: rotate(-1.6deg); } to { transform: rotate(1.6deg); } }
 @media (prefers-reduced-motion: reduce) { .arranging .home-app .tile { animation: none; } }
-.home-foot { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 4px 16px max(12px, env(safe-area-inset-bottom)); }
-.home-dots, .home-buttons { display: flex; align-items: center; justify-content: center; }
-.home-buttons, .home-about { box-sizing: border-box; height: 60px; } /* the same, so nothing moves when arranging starts */
-.home-buttons { gap: 8px; }
-.home-buttons button { min-height: 40px; padding: 0 14px; border-radius: 999px; font-size: 14px; }
+.home-foot { position: relative; flex: none; display: grid; place-items: center; min-height: 44px; padding: 0 16px max(8px, env(safe-area-inset-bottom)); }
+.home-foot .primary { position: absolute; top: 2px; right: 16px; min-height: 40px; padding: 0 18px; border-radius: 999px; }
+/* Pulling down shows a magnifier that fills in once letting go will search. */
+.home-pages { transform: translateY(var(--pull)); } .home:not(.pulling) .home-pages { transition: transform .2s; }
+.home-hint { position: absolute; top: 0; left: 0; right: 0; display: grid; place-items: center; height: var(--pull); opacity: calc(var(--pull) / 44px); overflow: hidden; }
+.home-hint .ico { width: 22px; height: 22px; margin: 0; }
+.home-search { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--bg); animation: search-in .18s ease-out; }
+@keyframes search-in { from { opacity: 0; transform: translateY(-16px); } }
+.home-field { flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px 8px 16px; }
+.home-field label { position: relative; flex: 1; min-width: 0; }
+.home-field .ico { position: absolute; left: 12px; top: 13px; width: 18px; height: 18px; margin: 0; color: var(--muted); }
+.home-field input { width: 100%; height: 44px; padding: 0 12px 0 38px; border-radius: 12px; font-size: 16px; }
+.home-field button { min-height: 44px; padding: 0 8px; border: 0; background: none; color: var(--accent); }
+.home-search nav { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 8px max(12px, env(safe-area-inset-bottom)); }
+.home-dots { display: flex; align-items: center; justify-content: center; }
 .home-dot { width: 24px; height: 28px; padding: 0; border: 0; background: radial-gradient(circle, var(--muted) 3.5px, #0000 4px); opacity: .4; }
 .home-dot[aria-current] { opacity: 1; }
 .home-turn { display: none; padding: 4px; border: 0; background: none; } .home-turn:disabled { opacity: .25; }
 @media (hover: hover) { .home-turn { display: block; } }
-.home-about { display: flex; align-items: center; gap: 12px; padding: 0 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
-.home-about > div { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 14px; }
-.home-about > div > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .home-about .muted:only-child { white-space: normal; }
-.home-about button { min-height: 40px; padding: 0 16px; border-radius: 999px; }
 .nav-row { display: flex; align-items: center; } .nav-row .nav-item { flex: 1; min-width: 0; }
 .nav-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 400; }
 

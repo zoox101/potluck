@@ -35,3 +35,19 @@ test('an agent can arrange it, and that can be undone', async () => {
   await as(alex)(c.undo.fn, c.undo.args);
   assert.deepEqual(await home(alex), was);
 });
+
+test('groups have colors, changed by whoever made them and undoable', async () => {
+  const of = async (who, name) => (await as(who)('describe', {})).groups.find((g) => g.name === name);
+  const id = await as(alex)('create_group', { name: 'Trip' });
+  await as(alex)('create_group', { name: 'Band' });
+  assert.notEqual((await of(alex, 'Trip')).color, (await of(alex, 'Band')).color);
+  assert.equal((await as(alex)('describe', {})).groups[0].color, '#8e8e93');
+  const was = (await of(alex, 'Trip')).color;
+  await as(alex)('color_group', { group_id: id, color: '#AA00BB' });
+  assert.equal((await of(alex, 'Trip')).color, '#aa00bb');
+  await assert.rejects(as(sam)('color_group', { group_id: id, color: '#000000' }), /Only the person who made/);
+  await assert.rejects(as(alex)('color_group', { group_id: id, color: 'red' }), /must look like/);
+  const change = (await as(alex)('recent_changes', {})).find((c) => /color of Trip/.test(c.what));
+  await as(alex)(change.undo.fn, change.undo.args);
+  assert.equal((await of(alex, 'Trip')).color, was);
+});

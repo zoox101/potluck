@@ -36,7 +36,7 @@ curl -s "$URL/rest/v1/rpc/describe" -H "apikey: $KEY" -H "x-potluck-key: $AGENT_
 
 ## 3. Groups: who sees what
 
-Every page, table and file belongs to one group, and only that group's members can see it or know it exists. New things go into the person's private group, "Just me", unless you pass another `group_id` from `describe`. Leave them there unless the person asked for something shared.
+Every group has a `color`, drawn around its apps' icons (`color_group` changes it). Every page, table and file belongs to one group, and only that group's members can see it or know it exists. New things go into the person's private group, "Just me", unless you pass another `group_id` from `describe`. Leave them there unless the person asked for something shared.
 
 Sharing is the person's decision, so agent keys can't do it: moving existing pages or tables into a group with other people, adding people to groups, giving copies, and approving what a page may use are done on the site (the Sharing button on the page, or Groups in Settings). Tell the person exactly what to tap. Don't work around this by copying private data into a shared group.
 
@@ -55,7 +55,7 @@ After someone has opened the page, `check_app` also says how that went on their 
 
 To try a page out before others see it, leave it in "Just me".
 
-Each person arranges their own home screen, like a phone's: pages of up to 20 apps. A new app lands in the first free place on the last page, with a dot until it's opened. `describe` returns yours as `home_screen` (`pages`, and `removed`: apps taken off it, still listed under All apps). Leave it alone unless the person asks; then send the whole arrangement with `arrange_home`.
+Each person arranges their own home screen, like a phone's: pages of up to 20 apps. A new app lands in the first free place on the last page, with a dot until it's opened. `describe` returns yours as `home_screen` (`pages`, and `removed`: apps taken off it, still found by searching). Leave it alone unless the person asks; then send the whole arrangement with `arrange_home`.
 
 The `db` object inside a page:
 

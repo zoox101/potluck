@@ -81,16 +81,23 @@ test('hold and drag moves an app, also to another page', async () => {
   assert.equal(await page.locator('iframe').count(), 0, 'letting go opens nothing');
 });
 
-test('an app taken off is still under All apps, and can come back', async () => {
-  await cell(page, name(1)).tap();
-  assert.match(await page.locator('.home-about').innerText(), /App 01 Only you · v1\s+The app number 1/); await shot('home-3-about');
+test('an app taken off is found by pulling down to search, and can come back', async () => {
+  await shot('home-3-arranging');
   await page.getByLabel(`Remove ${name(1)} from Home Screen`).tap();
   await until(async () => (await kept()).removed.length === 1, 'kept');
   await page.getByRole('button', { name: 'Done' }).tap();
   assert.equal(await cell(page, name(1)).count(), 0);
-  await page.getByRole('button', { name: 'All apps' }).tap(); await page.waitForTimeout(200); await shot('home-4-all');
+  await touch('touchStart', { x: 200, y: 200 }); await glide({ x: 200, y: 200 }, { x: 205, y: 250 }); await touch('touchEnd');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.home-search').isVisible(), false, 'a short pull does nothing');
+  await touch('touchStart', { x: 200, y: 200 }); await glide({ x: 200, y: 200 }, { x: 205, y: 340 }); await shot('home-4-pull'); await touch('touchEnd');
+  assert.ok(await page.locator('.home-search input').evaluate((el) => el === document.activeElement), 'ready to type');
+  assert.equal(await page.locator('.home-search .nav-row').count(), 23); await page.waitForTimeout(250); await shot('home-5-search');
+  await page.locator('.home-search input').fill('app 01');
+  assert.equal(await page.locator('.home-search .nav-row').count(), 1);
   await page.getByLabel(`Add ${name(1)} to Home Screen`).tap();
-  await page.locator('#close').tap();
+  assert.equal(await page.getByLabel(`Add ${name(1)} to Home Screen`).count(), 0);
+  await page.getByRole('button', { name: 'Cancel' }).tap();
   assert.equal(await cell(page, name(1)).count(), 1);
   await until(async () => (await names()).at(-1).at(-1) === name(1), 'last on the last page');
 });
@@ -107,14 +114,13 @@ test('a new app has a dot until it is opened', async () => {
 
 test('arranging works offline, with a mouse and with keys, and reaches other devices', async () => {
   const desk = await open({ viewport: { width: 1200, height: 800 } });
-  await shot('home-5-desk', desk);
+  await shot('home-6-desk', desk);
   // A new device is ready for offline once everything is downloaded and the site's library is kept.
   await desk.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone === 'ok');
   await until(() => desk.evaluate(async () => (await (await caches.open('potluck-cdn')).keys()).some((r) => r.url.includes('supabase-js'))), 'ready for offline');
-  await desk.context().setOffline(true);
-  await desk.getByRole('button', { name: 'Rearrange' }).click();
+  await desk.context().setOffline(true); await desk.waitForTimeout(500); // it draws again when the connection goes
   const a = await middle(desk, name(3)), b = await middle(desk, name(6));
-  await desk.mouse.move(a.x, a.y); await desk.mouse.down(); await desk.mouse.move(b.x, b.y, { steps: 8 }); await desk.waitForTimeout(100); await desk.mouse.up();
+  await desk.mouse.move(a.x, a.y); await desk.mouse.down(); await desk.waitForTimeout(500); await desk.mouse.move(b.x, b.y, { steps: 8 }); await desk.waitForTimeout(100); await desk.mouse.up();
   const shown = () => desk.locator('.home-app .label').allTextContents();
   const order = await shown();
   assert.equal(order.indexOf(name(3)), order.indexOf(name(6)) + 1);
@@ -125,6 +131,23 @@ test('arranging works offline, with a mouse and with keys, and reaches other dev
   const want = await shown();
   await desk.reload(); await desk.waitForSelector('.home-app');
   assert.deepEqual(await shown(), want, 'kept on the device');
+  await desk.keyboard.type('app 07'); // typing searches
+  assert.equal(await desk.locator('.home-search .nav-row').count(), 1);
+  await desk.keyboard.press('Escape');
+  assert.equal(await desk.locator('.home-search').isVisible(), false);
   await desk.context().setOffline(false);
   await until(async () => JSON.stringify((await names()).flat()) === JSON.stringify(want), 'sent once online');
+});
+
+test('icons wear the color of their group, which its maker can change', async () => {
+  const group = await as(alex)('create_group', { name: 'Family' });
+  await as(alex)('create_gui', { name: 'Shared one', group_id: group, code: '<!doctype html><h2>hi</h2>' });
+  const ring = (text) => cell(page, text).locator('.tile').evaluate((el) => el.style.getPropertyValue('--g'));
+  await page.reload(); await cell(page, 'Shared one').waitFor();
+  assert.deepEqual([await ring('Shared one'), await ring('Newcomer')], ['#2f6fd6', '#8e8e93']);
+  await page.goto(`${servers.webUrl}/#/settings`);
+  await page.getByLabel('Color of Family').fill('#d63f7a'); await shot('home-7-groups');
+  await until(async () => (await as(alex)('describe', {})).groups.find((g) => g.id === group).color === '#d63f7a', 'kept');
+  await page.goto(`${servers.webUrl}/#/`); await cell(page, 'Shared one').waitFor();
+  assert.equal(await ring('Shared one'), '#d63f7a');
 });

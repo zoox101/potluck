@@ -152,7 +152,8 @@ const colorFor = (g) => g.color || PALETTE[[...g.name].reduce((h, c) => (h * 31 
 function tile(g, size = '') {
   const initial = esc([...(g.name || '?').trim()][0]?.toUpperCase() ?? '?');
   const name = ICON_RE.test(g.icon ?? '') ? g.icon : '';
-  return `<span class="tile ${size}" style="--c:${colorFor(g)}" data-icon="${icons[name] ? '' : name}">${icons[name] ? icon(name) : initial}</span>`;
+  const group = info?.groups && g.group && groupOf(g)?.color;
+  return `<span class="tile ${size} ${group ? 'of-group' : ''}" style="--c:${colorFor(g)}${group ? `;--g:${group}` : ''}" data-icon="${icons[name] ? '' : name}">${icons[name] ? icon(name) : initial}</span>`;
 }
 function hydrateTiles(root) {
   root.querySelectorAll('.tile[data-icon]:not([data-icon=""])').forEach(async (el) => {
@@ -296,6 +297,17 @@ async function copyLink(e) {
 
 // ---------- drawer ----------
 
+// Apps by name, all of them or those matching a search, and how one is listed.
+function matching(q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean), starts = (g) => (q && g.name.toLowerCase().startsWith(q.toLowerCase()) ? 0 : 1);
+  return byName().filter((g) => { const text = `${g.name} ${g.description} ${g.owner} ${groupOf(g)?.name}`.toLowerCase(); return words.every((w) => text.includes(w)); }).sort((a, b) => starts(a) - starts(b));
+}
+function appRow(g, removed, cls = '') {
+  const group = groupOf(g), small = [group?.personal ? '' : group?.name, g.description].filter(Boolean).map(esc).join(' · ');
+  return `<div class="nav-row"><a href="#/gui/${g.id}" class="nav-item app ${cls}">${tile(g)}<span class="name">${esc(g.name)}${small ? `<small>${small}</small>` : ''}</span></a>
+    ${removed.includes(g.id) ? `<button class="icon-button" data-add="${g.id}" aria-label="Add ${esc(g.name)} to Home Screen" title="Add to Home Screen">${icon('plus')}</button>` : ''}</div>`;
+}
+
 function openDrawer() {
   if (!info) return;
   const [, route, id] = location.hash.split('/');
@@ -318,15 +330,13 @@ function openDrawer() {
   const nav = drawer.querySelector('nav');
   let hl = 0;
   const draw = () => {
-    const q = input.value.trim().toLowerCase(), { removed } = layoutOf(store.home, info.guis);
-    const apps = byName().filter((g) => !q || `${g.name} ${g.description} ${g.owner}`.toLowerCase().includes(q));
+    const q = input.value.trim(), { removed } = layoutOf(store.home, info.guis), apps = matching(q);
     hl = Math.min(hl, Math.max(apps.length - 1, 0));
     nav.innerHTML = `
       ${q ? '' : `<a href="#/" class="nav-item ${current === 'home' ? 'active' : ''}">${icon('layout-grid')}<span class="name">Home</span></a>`}
       <div class="nav-label">All apps</div>
       ${apps.map((g, i) => `
-        <div class="nav-row"><a href="#/gui/${g.id}" class="nav-item app ${g.id === current ? 'active' : ''} ${q && i === hl ? 'hl' : ''}">${tile(g)}<span class="name">${esc(g.name)}${g.description ? `<small>${esc(g.description)}</small>` : ''}</span></a>
-          ${removed.includes(g.id) ? `<button class="icon-button" data-add="${g.id}" aria-label="Add ${esc(g.name)} to Home Screen" title="Add to Home Screen">${icon('plus')}</button>` : ''}</div>`).join('')
+        ${appRow(g, removed, `${g.id === current ? 'active' : ''} ${q && i === hl ? 'hl' : ''}`)}`).join('')
         || `<p class="nav-empty">${q ? 'No apps match that search.' : 'No apps yet.'}</p>`}`;
     hydrateTiles(nav);
     nav.querySelector('.hl')?.scrollIntoView({ block: 'nearest' });
@@ -495,12 +505,14 @@ function drawHome(box) {
     layout, page: homePage, icon, nameOf: (id) => app(id).name,
     drawApp: (id) => `<a href="#/gui/${id}">${tile(app(id), 'lg')}<span class="marks" data-app="${id}"></span>
       <span class="label">${layout.fresh.includes(id) ? '<i class="new" title="New"></i>' : ''}${esc(app(id).name)}</span></a>`,
-    about: (id) => { const g = app(id), group = groupOf(g); return `<span><strong>${esc(g.name)}</strong> <span class="muted">${group?.personal ? 'Only you' : `${esc(group?.name ?? '')} · by ${esc(g.owner)}`} · v${g.version}</span></span>
-      <span class="muted">${esc(g.description ?? '')}</span>`; },
+    results: (q) => matching(q).map((g) => appRow(g, layoutOf(s.home, info.guis).removed)).join('') || '<p class="nav-empty">No apps match that search.</p>',
+    onResults: (nav) => {
+      hydrateTiles(nav);
+      nav.querySelectorAll('[data-add]').forEach((b) => { b.onclick = () => { backOnHome(b.dataset.add); home.find(); toast('Added to your home screen', 2000); }; });
+    },
     onSave: (next) => s.saveHome(next),
     onPage: (page) => { homePage = page; },
-    onAll: openDrawer,
-    onRemoved: (id) => toast(`${app(id).name} is still under All apps`, 3000),
+    onRemoved: (id) => toast(`${app(id).name} is still in search`, 2500),
     onDone: renderDashboard, // with whatever arrived meanwhile
   });
 }
@@ -967,7 +979,7 @@ function openStore(user) {
     if (s !== store || !fresh?.me) return;
     info = { ...fresh, email: user.email };
     const [, route] = location.hash.split('/');
-    if ((!route || route === 'view') && drawer.hidden && !home?.arranging) renderDashboard();
+    if ((!route || route === 'view') && drawer.hidden && !home?.busy) renderDashboard();
     if (route === 'settings') renderGroups();
     if (route === 'gui') appChanged();
     tidyFiles(s).catch((err) => console.warn('[potluck] files not tidied', err));
@@ -1348,7 +1360,7 @@ function renderGroups() {
     const mine = g.owner === info.me, apps = info.guis.filter((x) => x.group === g.id).length;
     const others = everyone.filter((n) => !g.members.includes(n)).sort();
     return `<div class="card" data-group="${esc(g.id)}">
-      <strong>${esc(g.name)}</strong>
+      <strong class="group-name">${mine ? `<input type="color" value="${esc(g.color)}" aria-label="Color of ${esc(g.name)}" title="Color around its apps">` : `<i style="background:${esc(g.color)}"></i>`}${esc(g.name)}</strong>
       <span class="muted">${apps} app${apps === 1 ? '' : 's'}${g.personal ? ' · only you' : ` · made by ${mine ? 'you' : esc(g.owner)}`}</span>
       ${g.personal ? '' : `<ul class="members">${g.members.map((n) => `<li>${esc(n)}${n === info.me ? ' (you)' : ''}${mine && n !== info.me ? `<button data-remove="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button>` : ''}</li>`).join('')}</ul>
       <div class="row">${mine ? `${others.length ? `<select aria-label="Add someone"><option value="">Add someone…</option>${others.map((n) => `<option>${esc(n)}</option>`).join('')}</select>` : ''}
@@ -1365,6 +1377,7 @@ function renderGroups() {
       const inside = info.guis.filter((x) => x.group === g.id).map((x) => x.name), tables = info.tables.filter((t) => t.group === g.id).length;
       if (confirm(`Add ${username} to ${g.name}?\n\nThey'll see everything in it, now and later: ${inside.length ? inside.join(', ') : 'no apps yet'}${tables ? `, and all the data in ${tables} table${tables === 1 ? '' : 's'}` : ''}.`)) await online('add_to_group', { group_id, username });
     });
+    on('[type=color]', 'onchange', (el) => online('color_group', { group_id, color: el.value }));
     on('[data-remove]', 'onclick', async (el) => { if (confirm(`Remove ${el.dataset.remove} from ${g.name}?${theirs(el.dataset.remove)}`)) await online('remove_from_group', { group_id, username: el.dataset.remove }); });
     on('[data-leave]', 'onclick', async () => { if (confirm(`Leave ${g.name}? You'll lose what others share there.${theirs(info.me)}`)) await online('remove_from_group', { group_id, username: info.me }); });
     on('[data-rename]', 'onclick', async () => { const name = prompt('New name', g.name)?.trim(); if (name && name !== g.name) await online('rename_group', { group_id, name }); });

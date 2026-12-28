@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=dev';
-import { SDK, ALLOWED } from './sdk.js?v=dev';
+import { SDK, ALLOWED, watchTaps } from './sdk.js?v=dev';
 import { PAGE, layoutOf, mountHome } from './home.js?v=dev';
 import { Store, isOffline, offlineError, fetchWithTimeout, LIBRARY } from './local.js?v=dev';
 
@@ -244,6 +244,7 @@ async function signOut() {
   store = null;
   await s?.wipe();
   localStorage.removeItem('potluck:icons');
+  if (s) forgetEvents(s.uid);
   for (const name of Object.keys(icons)) delete icons[name];
   const { error } = await withTimeout(sb.auth.signOut()).catch((err) => ({ error: err }));
   if (error) localStorage.removeItem(sb.auth.storageKey);
@@ -592,6 +593,11 @@ function renderSettings() {
         <div id="changes" class="card"><span class="muted">Loading…</span></div>
       </section>
       <section>
+        <div class="row"><h2 style="margin-right:auto">Activity</h2><select id="activityof" aria-label="App"><option value="">All apps</option>${[...info.guis].sort((a, b) => a.name.localeCompare(b.name)).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></div>
+        <p class="muted" style="margin:0">What happened on your devices, for 90 days. Only you and your agents can see it.</p>
+        <div id="activity" class="card"><span class="muted">Loading…</span></div>
+      </section>
+      <section>
         <h2>Connectors</h2>
         <p class="muted" style="margin:0">How apps reach other services and things at home. Your agent adds them; you enter their keys here, never in a chat.</p>
         <div id="connectors" class="grid"></div>
@@ -613,6 +619,8 @@ function renderSettings() {
   renderGroups();
   renderConnectors();
   renderChanges();
+  renderActivity();
+  main.querySelector('#activityof').onchange = () => renderActivity();
   main.querySelector('#newgroup').onclick = act(async () => {
     const name = prompt('Name the group (e.g. "Taiwan Trip")')?.trim();
     if (name) { await online('create_group', { name }); renderGroups(); }
@@ -705,6 +713,7 @@ async function renderGui(id, turn, path) {
   setTimeout(reveal, REVEAL);
   let ms = null;
   const unbridge = bridge(frame, id, {
+    version: gui.version,
     drawn() { if (ms === null) ms = Math.round(performance.now() - opened); reveal(); },
     leave(url) {
       if (!tapped || !/^(?!javascript|data|blob|file)[a-z][a-z0-9+.-]*:/i.test(url)) return;
@@ -713,9 +722,10 @@ async function renderGui(id, turn, path) {
     },
     seen(report) { reportApp(id, gui.version, { ...report, ms: kept && !document.hidden ? ms : null }); },
   });
+  const unvisit = recordVisit(id, gui.version, tapped);
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
-  cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
+  cleanup = () => { unvisit(); unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
   const doc = await withLibrary(gui.doc);
   if (turn !== renders) return;
   frame.srcdoc = withSdk(doc, path);
@@ -814,6 +824,64 @@ addEventListener('hashchange', () => {
   history.replaceState({ ...history.state, linked: true }, '', location.href);
 });
 
+// ---------- telemetry ----------
+// What happens on this device, for its owner and their agents to look back at (recent_events, and Activity in
+// Settings): see 20270103000000_telemetry.sql. Kept here until sent, so it covers time offline too.
+const KEEP_EVENTS = 500;
+const eventsKey = (uid) => `potluck:events:${uid}`;
+const session = Math.random().toString(36).slice(2, 10);
+const deviceId = () => {
+  try { return localStorage.getItem('potluck:device') ?? (localStorage.setItem('potluck:device', session), session); } catch { return session; }
+};
+const device = (() => {
+  const ua = navigator.userAgent;
+  const kind = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Win/.test(ua) ? 'Windows' : 'Computer';
+  return `${kind} ${navigator.standalone || matchMedia('(display-mode: standalone)').matches ? 'app' : 'browser'}`;
+})();
+let events = [], eventsOf = null, sendingEvents = false;
+function forgetEvents(uid) { events = []; eventsOf = null; localStorage.removeItem(eventsKey(uid)); localStorage.removeItem('potluck:device'); }
+function keepEvents() {
+  if (!eventsOf) return;
+  try { events.length ? localStorage.setItem(eventsKey(eventsOf), JSON.stringify(events)) : localStorage.removeItem(eventsKey(eventsOf)); } catch {}
+}
+function record(event, what = null, { gui, version, detail, ms } = {}) {
+  if (!store) return;
+  if (eventsOf !== store.uid) {
+    keepEvents();
+    eventsOf = store.uid;
+    try { events = JSON.parse(localStorage.getItem(eventsKey(eventsOf))) ?? []; } catch { events = []; }
+  }
+  events.push({ id: crypto.randomUUID(), at: new Date().toISOString(), device, device_id: deviceId(), session, gui, version, event, what, detail, ms });
+  if (events.length > KEEP_EVENTS) events = events.slice(-KEEP_EVENTS);
+}
+async function sendEvents() {
+  if (sendingEvents || !events.length || !navigator.onLine || store?.uid !== eventsOf) return;
+  sendingEvents = true;
+  const batch = events.slice(0, 200), sent = new Set(batch.map((e) => e.id));
+  try {
+    await rpc('record_events', { events: batch });
+    events = events.filter((e) => !sent.has(e.id));
+    keepEvents();
+  } catch (err) {
+    if (!isOffline(err)) { events = events.filter((e) => !sent.has(e.id)); keepEvents(); console.warn('[potluck] telemetry', err); } // refused: it would be again
+  } finally { sendingEvents = false; }
+}
+setInterval(sendEvents, 10000);
+// On the window, so that it runs after the open app has noted that it was left.
+addEventListener('visibilitychange', () => { if (document.hidden) { keepEvents(); sendEvents(); } });
+addEventListener('pagehide', keepEvents);
+watchTaps((event, what, detail) => record(event, what, { detail }));
+
+// Notes that an app was opened, and how long it was on screen each time.
+function recordVisit(id, version, tapped) {
+  let since = document.hidden ? null : Date.now();
+  record('open', null, { gui: id, version, detail: { tapped } });
+  const left = () => { if (since && Date.now() - since > 1000) record('left', null, { gui: id, version, ms: Date.now() - since }); since = null; };
+  const onVisibility = () => { if (document.hidden) left(); else since = Date.now(); };
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => { document.removeEventListener('visibilitychange', onVisibility); left(); };
+}
+
 // How an app opened on this device, once per version, for the agents that work on it (check_app).
 function reportApp(id, version, { width, too_wide, widest, error, ms }) {
   const key = `potluck:reported:${store.uid}`;
@@ -829,7 +897,7 @@ function reportApp(id, version, { width, too_wide, widest, error, ms }) {
 function bridge(frame, id, on = {}) {
   const s = store;
   const unsubs = [];
-  let opening = true;
+  let opening = true, tap = null; // the last control pressed in the app
   const send = (msg) => frame.contentWindow?.postMessage(msg, '*');
   const onMessage = async (e) => {
     if (e.source !== frame.contentWindow) return;
@@ -838,11 +906,16 @@ function bridge(frame, id, on = {}) {
       try {
         if (m.method === 'rows') Object.values(m.args.wanted).forEach(([table]) => mustUse(s, id, table));
         if (opening && m.method === 'rows') { opening = false; s.used(id, Object.values(m.args.wanted).map(([table]) => table)); }
-        const data = m.method === 'offline' ? await offerDownload(id, m.args) : await handle(s, m.method, m.args || {}, id);
+        const data = m.method === 'offline' ? await offerDownload(id, m.args) : await (m.method === 'connect' ? recordCall(m.args || {}, () => handle(s, m.method, m.args || {}, id)) : handle(s, m.method, m.args || {}, id));
         send({ type: 'reply', id: m.id, data });
       } catch (err) {
         send({ type: 'reply', id: m.id, error: err.message });
       }
+    }
+    if (m.type === 'event' && ['tap', 'change', 'error'].includes(m.event)) {
+      const what = String(m.what ?? '').slice(0, 120);
+      if (m.event === 'tap') tap = { what, by: m.detail?.by, at: Date.now() };
+      record(m.event, what, { gui: id, version: on.version, detail: m.detail });
     }
     if (m.type === 'open' && /^#\/gui\/[\w-]+(\/|$)/.test(m.hash)) followLink(m.hash);
     if (m.type === 'path') {
@@ -859,6 +932,14 @@ function bridge(frame, id, on = {}) {
       unsubs.push(s.subscribe(String(m.table), (payload) => send({ type: 'change', sub: m.sub, payload })));
       nudgeOnChange(s, String(m.table));
     }
+  };
+  // A connector call, with the tap it followed: nothing there means the app started it by itself.
+  const recordCall = async ({ connector, action, saved }, go) => {
+    if (saved) return go();
+    const began = Date.now();
+    const after = tap && began - tap.at < 5000 ? { tap: tap.what, by: tap.by } : {};
+    const note = (error) => record('connector', `${connector} ${action}`, { gui: id, version: on.version, ms: Date.now() - began, detail: { ...after, ...(error ? { error: String(error.message).slice(0, 200) } : {}) } });
+    try { const out = await go(); note(); return out; } catch (err) { note(err); throw err; }
   };
   // Location for the app: read here (a sandboxed frame can't ask for it), only while the page is on screen.
   const watches = new Map(); // sub -> {precise, id}
@@ -1458,6 +1539,31 @@ async function renderChanges(show = 10) {
       } finally { renderGroups(); renderChanges(show); }
     });
   });
+}
+
+// What happened on this person's devices, newest first.
+const EVENTS = {
+  open: (e) => `Opened${e.detail?.tapped ? '' : ' without a tap'}`,
+  left: (e) => `On screen for ${e.ms < 60000 ? `${Math.round(e.ms / 1000)} s` : `${Math.round(e.ms / 60000)} min`}`,
+  tap: (e) => `${e.detail?.by === 'code' ? 'The app itself pressed' : e.detail?.by === 'keyboard' ? 'Pressed (keyboard)' : 'Tapped'} “${e.what}”`,
+  change: (e) => `Set “${e.what}” to ${e.detail?.to === true ? 'on' : e.detail?.to === false ? 'off' : e.detail?.to}`,
+  connector: (e) => `Called ${e.what}${e.detail?.tap ? ` after “${e.detail.tap}”` : ', not after a tap'}${e.detail?.error ? `: ${e.detail.error}` : ''}`,
+  error: (e) => `Error: ${e.what}`,
+};
+async function renderActivity(show = 10) {
+  const box = main.querySelector('#activity'), gui = main.querySelector('#activityof')?.value;
+  if (!box) return;
+  let list;
+  await sendEvents();
+  try { list = await rpc('recent_events', { max_events: show + 1, ...(gui ? { gui_id: gui } : {}) }); } catch (err) {
+    box.innerHTML = `<span class="muted">${isOffline(err) ? 'Activity needs an internet connection.' : esc(err.message)}</span>`;
+    return;
+  }
+  if (gui !== main.querySelector('#activityof')?.value) return;
+  const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  box.innerHTML = list.length ? `<ul class="changes">${list.slice(0, show).map((e) => `<li><span>${esc(EVENTS[e.event]?.(e) ?? e.event)}<small class="muted">${esc([e.app ?? (e.gui ? 'A deleted app' : 'Potluck'), when(e.at), e.device].filter(Boolean).join(' · '))}</small></span></li>`).join('')}</ul>
+    ${list.length > show ? '<div class="row"><button data-more>Show more</button></div>' : ''}` : '<span class="muted">Nothing yet.</span>';
+  box.querySelector('[data-more]')?.addEventListener('click', () => renderActivity(show + 50));
 }
 
 function toggleSharePanel(e, id) {

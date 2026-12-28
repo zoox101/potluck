@@ -242,6 +242,10 @@ To add one, call `create_connector`:
 
 Edits and deletes of rows, new app code and settings, deleted apps, tables, columns and files, replaced files, moves between groups and changes to a group can all be undone. If you make a mistake, or the person wants something back, call `recent_changes` and make the call in the entry's `undo` (`fn: "files"` means the files function above). People can do the same under Settings. Look before undoing: a rows entry covers everything one member did to that table in that hour, so for less, use `undo_rows` with exact times or `restore_row`. Rows that were added aren't listed; delete them. Undoing something that shares data again needs the person to do it on the site.
 
+### Find out what happened
+
+Potluck records what happens in every page by itself: opened, how long on screen, controls pressed, connectors called, errors, but never what is typed. When the person says something happened on its own or didn't work, look at `recent_events` for that page around that time before you guess. Each person's is their own: you see only that of the person you act for. Give every control a text or an `aria-label`, so that it has a name there.
+
 ## Functions
 
 | Function | Arguments | Returns |
@@ -273,6 +277,7 @@ Edits and deletes of rows, new app code and settings, deleted apps, tables, colu
 | `delete_connector` | `name` (owner only) | `name` |
 | `move_connector` | `name`, `group_id` (owner only; a shared group needs the person) | the connector |
 | `recent_calls` | `connector?`, `max_calls?` (default 50) | `[{at, connector, action, args, by, agent, gui, changes, status, error}]`, newest first; `args` only for calls that change something |
+| `recent_events` | `gui_id?`, `event?` (`open`, `left`, `tap`, `change`, `connector`, `error`), `since?`, `until?`, `max_events?` (default 100) | `[{at, event, what, gui, app, version, detail, ms, device, device_id, session}]`, newest first: what happened on the user's own devices. `detail.by` says what pressed a control (`touch`, `mouse`, `pen`, `keyboard`, or `code`: the page itself), `detail.tap` on a `connector` which tap it followed |
 | `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `group_id?` (default "Just me") | `{id, version, waiting_for_approval?, fix?}` |
 | `update_gui_code` | `id`, `code`, `reads?` | `{id, version, waiting_for_approval?, fix?}` (the new version) |
 | `get_gui_lines` | `id`, `find?` (a text; shows the lines containing it, with `around?` lines on each side) or `from_line?`, `to_line?` (default the first 200) | `{version, lines, found?, code}`: numbered lines of the latest code |

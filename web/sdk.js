@@ -1,6 +1,31 @@
 // Injected into every GUI. GUIs run in a sandboxed iframe and reach the database
 // only through `window.db`, which forwards calls to the shell over postMessage.
 // The shell answers from the device's copy of the tables (local.js), so all of this works offline, except SQL.
+// Tells `record(event, what, detail)` which control was pressed or changed, and by what: 'touch', 'mouse', 'pen',
+// 'keyboard', or 'code' when the page pressed it itself. Never what is typed. The shell runs it too, and it is
+// put into every app as text, so it uses nothing from outside.
+export function watchTaps(record) {
+  const clean = (t) => (t ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const nameOf = (el) => {
+    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || el.isContentEditable;
+    return clean(el.getAttribute('aria-label')) || clean(el.getAttribute('title')) || (field
+      ? clean([...(el.labels ?? [])].map((l) => [...l.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join(' ')).join(' ')) || clean(el.getAttribute('placeholder')) || clean(el.name)
+      : clean(el.innerText)) || clean(el.dataset.a || el.id) || el.tagName.toLowerCase();
+  };
+  const at = (target) => target?.closest?.('button,a[href],summary,input,select,textarea,label,[contenteditable],[role=button],[role=link],[role=tab],[role=menuitem],[role=switch],[role=checkbox],[role=radio],[data-a],[data-action],[onclick]');
+  addEventListener('click', (e) => {
+    const el = at(e.target);
+    if (!el || (el.tagName === 'LABEL' && el.control)) return; // the browser presses the label's control next
+    const by = !e.isTrusted ? 'code' : e.detail === 0 ? 'keyboard' : e.pointerType || 'mouse';
+    record('tap', nameOf(el), { by, ...(by === 'code' || by === 'keyboard' ? {} : { x: Math.round(e.clientX), y: Math.round(e.clientY), of: [innerWidth, innerHeight] }) });
+  }, true);
+  addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.tagName === 'SELECT') record('change', nameOf(el), { to: clean(el.selectedOptions[0]?.text) });
+    else if (el.type === 'checkbox' || el.type === 'radio') record('change', nameOf(el), { to: el.checked });
+  }, true);
+}
+
 export const SDK = `<script>
 (() => {
   let n = 0; const pending = {}; const subs = {};
@@ -60,7 +85,8 @@ export const SDK = `<script>
   });
   // Tell the shell when the page has drawn its content, then how that went (see renderGui and reportApp).
   let drawn = false, error = null;
-  const failed = (e) => { const t = String(e?.message ?? e); if (!error && t !== 'undefined' && !/ResizeObserver loop|connection|could not reach/i.test(t)) error = t.slice(0, 200); };
+  (${watchTaps})((event, what, detail) => parent.postMessage({ type: 'event', event, what, detail }, '*'));
+  const failed = (e) => { const t = String(e?.message ?? e); parent.postMessage({ type: 'event', event: 'error', what: t.slice(0, 120) }, '*'); if (!error && t !== 'undefined' && !/ResizeObserver loop|connection|could not reach/i.test(t)) error = t.slice(0, 200); };
   addEventListener('error', (e) => { if (e.message) failed(e.error ?? e.message); });
   addEventListener('unhandledrejection', (e) => failed(e.reason));
   const showing = () => {

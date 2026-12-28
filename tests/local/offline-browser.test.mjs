@@ -24,7 +24,7 @@ const APP = `<!doctype html><html><head>
   db.sync.on((s) => { document.getElementById('sync').textContent = s.state + ':' + s.pending; });
 </script></body></html>`;
 
-let db, servers, cdn, browser, context, page, alex, sam, guiId;
+let db, servers, cdn, browser, context, page, alex, sam, guiId, group;
 const errors = [];
 
 before(async () => {
@@ -32,10 +32,11 @@ before(async () => {
   alex = await db.addMember('alex');
   sam = await db.addMember('sam');
   const asAlex = (fn, args) => db.call(fn, args, { user: alex });
-  await asAlex('create_table', { name: 'notes', columns: [{ name: 'text', type: 'text' }] });
-  await asAlex('create_table', { name: 'tasks', columns: [{ name: 'title', type: 'text', required: true }, { name: 'note', type: 'text' }] });
+  group = await db.shareAll(alex, [sam]);
+  await asAlex('create_table', { group_id: group, name: 'notes', columns: [{ name: 'text', type: 'text' }] });
+  await asAlex('create_table', { group_id: group, name: 'tasks', columns: [{ name: 'title', type: 'text', required: true }, { name: 'note', type: 'text' }] });
   await asAlex('insert_row', { table_name: 'alex.notes', data: { text: 'first' } });
-  guiId = (await asAlex('create_gui', { name: 'Notes', code: APP, reads: ['alex.notes'], icon: 'notebook' })).id;
+  guiId = (await asAlex('create_gui', { name: 'Notes', code: APP, reads: ['alex.notes', 'alex.tasks'], icon: 'notebook', group_id: group })).id;
   cdn = await startCdn();
   cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.js', 'window.fakeLib = "loaded";');
   cdn.serve('https://cdnjs.cloudflare.com/ajax/libs/fakelib/1.0/fake.css', '/* latin */ @font-face { font-family: F; src: url(img.png); } body { --fake: styled; background: url(img.png); }', 'text/css');
@@ -155,8 +156,9 @@ test('links between apps: open at a path, and back returns to the same place, al
 
 test('feedback: notes on an app, written offline, ticked off by anyone', async () => {
   const will = await db.addMember('will');
+  await db.call('add_to_group', { group_id: group, username: 'will' }, { user: alex });
   await db.call('create_table', { name: 'feedback', columns: [{ name: 'gui_id', type: 'text', required: true }, { name: 'note', type: 'text', required: true },
-    { name: 'path', type: 'text' }, { name: 'version', type: 'integer' }, { name: 'done', type: 'boolean' }] }, { user: will });
+    { name: 'path', type: 'text' }, { name: 'version', type: 'integer' }, { name: 'done', type: 'boolean' }], group_id: group }, { user: will });
   await db.call('set_table_options', { table_name: 'will.feedback', history: true, shared: true }, { user: will });
   await db.call('insert_row', { table_name: 'will.feedback', data: { gui_id: guiId, note: 'from will', done: false } }, { user: will });
   await syncNow();
@@ -447,7 +449,7 @@ async function reopen(before = null, arg = undefined) {
 const inApp = (fn, arg) => appFrame().evaluate(fn, arg);
 
 test('rows: filtered, sorted and newest per key, as the server\'s SQL would', async () => {
-  await db.call('create_table', { name: 'plan', columns: [{ name: 'day', type: 'date' }, { name: 'n', type: 'numeric' }, { name: 'who', type: 'text' }, { name: 'info', type: 'jsonb' }, { name: 'ok', type: 'boolean' }] }, { user: alex });
+  await db.call('create_table', { name: 'plan', columns: [{ name: 'day', type: 'date' }, { name: 'n', type: 'numeric' }, { name: 'who', type: 'text' }, { name: 'info', type: 'jsonb' }, { name: 'ok', type: 'boolean' }], group_id: group, gui: guiId }, { user: alex });
   const some = [['2026-12-20', 2, 'b'], ['2026-12-20', 10, 'a'], ['2026-12-19', null, 'c'], ['2026-12-21', 1.5, null], ['2026-12-19', 3, 'a'], [null, 2, 'B']];
   for (const [day, n, who] of some) await db.call('insert_row', { table_name: 'alex.plan', data: { day, n, who, info: { day, list: [n] }, ok: n > 2 } }, { user: who === 'a' ? sam : alex });
   await reopen();
@@ -464,7 +466,7 @@ test('rows: filtered, sorted and newest per key, as the server\'s SQL would', as
   assert.deepEqual(await inApp(() => db.rows('alex.plan', { startsWith: { day: ['2026-12-19', '2026-12-21'] }, where: { who: 'c' }, columns: ['who', '_by', 'info.day', 'info.list.0'] })).then((r) => r.map(({ id, ...x }) => x)), [{ who: 'c', _by: 'alex', 'info.day': '2026-12-19', 'info.list.0': null }]);
   assert.deepEqual((await inApp(() => db.rows('alex.plan', { sort: 'id' }))).map((r) => r._by), ['alex', 'sam', 'alex', 'alex', 'sam', 'alex']);
   assert.deepEqual((await inApp(() => db.users())).map((u) => u.username).filter((n) => n !== 'will').sort(), ['alex', 'sam']); // will: the feedback table's owner
-  await assert.rejects(inApp(() => db.rows('alex.nothing')), /There is no table alex\.nothing/);
+  await assert.rejects(inApp(() => db.rows('alex.nothing')), /can't use alex\.nothing/);
   await assert.rejects(inApp(() => db.insert('alex.plan', { n: 'many' })), /n must be a number/);
   await assert.rejects(inApp(() => db.insert('alex.plan', { nope: 1 })), /column "nope" does not exist/);
 });

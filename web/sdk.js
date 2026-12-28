@@ -3,7 +3,9 @@
 // The shell answers from the device's copy of the tables (local.js), so all of this works offline, except SQL.
 export const SDK = `<script>
 (() => {
-  let n = 0; const pending = {}; const subs = {};
+  // The website policy doesn't cover WebRTC. This stops ordinary use; a frame made by the app still has its own.
+  for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) try { delete window[k]; } catch {}
+  let n = 0; const pending = {}; const subs = {}; const openTop = window.open.bind(window);
   let syncStatus = null; const syncFns = new Set();
   const geo = {};
   addEventListener('message', (e) => {
@@ -56,8 +58,20 @@ export const SDK = `<script>
     if (!hash || e.defaultPrevented) return;
     e.preventDefault();
     parent.postMessage({ type: 'open', hash }, '*');
-    if (window.__potluckShell) try { window.open(window.__potluckShell + hash, '_top'); } catch {}
+    if (window.__potluckShell) try { openTop(window.__potluckShell + hash, '_top'); } catch {}
   });
+  // Other websites open through the shell, which asks first unless the site is allowed for this app.
+  const external = (href) => {
+    let url; try { url = new URL(href, 'https://invalid.invalid'); } catch { return false; }
+    if (!/^(https?|mailto|tel|sms|geo|maps):$/.test(url.protocol) || url.host === 'invalid.invalid') return false;
+    parent.postMessage({ type: 'external', url: url.href }, '*');
+    return true;
+  };
+  addEventListener('click', (e) => {
+    const a = e.target.closest?.('a[href]');
+    if (a && !e.defaultPrevented && external(a.getAttribute('href'))) e.preventDefault();
+  });
+  window.open = (href, target) => { if (target !== '_top') external(String(href ?? '')); return null; };
   const asPair = (x) => (Array.isArray(x) ? [x[0], x[1] || {}] : [x, {}]);
   const rowsOf = (wanted) => call('rows', { wanted: Object.fromEntries(Object.entries(wanted).map(([k, v]) => [k, asPair(v)])) });
   const subscribe = (table, fn) => { const sub = ++n; subs[sub] = fn; parent.postMessage({ type: 'subscribe', sub, table }, '*'); return () => { delete subs[sub]; }; };

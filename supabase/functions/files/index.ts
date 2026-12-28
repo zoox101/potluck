@@ -2,15 +2,17 @@
 // POST /functions/v1/files with headers `apikey: <SUPABASE_KEY>` and `x-potluck-key: <agent key>`
 // (or `Authorization: Bearer <session token>`), and a JSON body {action, ...}:
 //
-//   {action: "upload", path, base64, contentType?}  store a file (up to ~6 MB inline) -> {path}
-//   {action: "upload_url", path}                    signed upload link for any size up to 50 MB ->
+//   {action: "upload", path, base64, contentType?, gui?, group_id?}
+//                                                   store a file (up to ~6 MB inline) -> {path}
+//   {action: "upload_url", path, gui?, group_id?}   signed upload link for any size up to 50 MB ->
 //                                                   {path, url}; then PUT the raw bytes to url
 //   {action: "urls", paths: [...]}                  signed links (valid 24 h) -> {links: {path: url}}
 //   {action: "list", folder?}                       files in a folder (default: your own) -> {files: [...]}
 //   {action: "remove", paths: [...]}                delete your own files -> {removed: [...]}
 //
 // Paths for upload/upload_url are relative to the caller's folder; everything else takes full paths
-// (`will/taiwan/101.jpg`). Members read every file; they write and delete only their own.
+// (`will/taiwan/101.jpg`). A file belongs to a group, like tables do: its app's (`gui`), `group_id`'s, or the
+// caller's own "Just me". Callers read files in their groups, and write and delete only their own.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
@@ -38,27 +40,37 @@ function cleanPath(p: unknown): string {
   return path;
 }
 
-// Who is calling: ask the database, forwarding the caller's own credentials (agent key or session).
-async function member(req: Request): Promise<string> {
+// Call the database with the caller's own credentials (agent key or session), so its rules apply.
+type Rpc = (fn: string, args: unknown) => Promise<any>;
+function caller(req: Request): Rpc {
   const headers: Record<string, string> = { apikey: ANON, "Content-Type": "application/json" };
   const key = req.headers.get("x-potluck-key");
   const auth = req.headers.get("authorization");
   if (key) headers["x-potluck-key"] = key;
   else if (auth && auth !== `Bearer ${ANON}`) headers["Authorization"] = auth;
   else throw new Refusal("Send your agent key in the x-potluck-key header", 401);
-  const res = await fetch(`${URL_}/rest/v1/rpc/describe`, { method: "POST", headers, body: "{}" });
-  const me = res.ok ? (await res.json())?.me : null;
-  if (!me) throw new Refusal("Unknown or revoked key, or not a member", 401);
-  return me;
+  return async (fn, args) => {
+    const res = await fetch(`${URL_}/rest/v1/rpc/${fn}`, { method: "POST", headers, body: JSON.stringify(args) });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Refusal(data?.message ?? "The database refused", 403);
+    return data;
+  };
 }
+const allowedOf = async (rpc: Rpc, paths: string[]) => {
+  const allowed = await rpc("allowed_files", { paths });
+  return paths.filter((p) => p in allowed);
+};
 
 async function handle(req: Request): Promise<unknown> {
-  const me = await member(req);
+  const rpc = caller(req);
+  const me: string | null = (await rpc("describe", {}))?.me;
+  if (!me) throw new Refusal("Unknown or revoked key, or not a member", 401);
   const body = await req.json().catch(() => { throw new Refusal("Body must be JSON"); });
   switch (body.action) {
     case "upload": {
       const path = `${me}/${cleanPath(body.path)}`;
       if (typeof body.base64 !== "string") throw new Refusal("base64 is required");
+      await rpc("register_file", { path, gui: body.gui ?? null, group_id: body.group_id ?? null });
       const bytes = Uint8Array.from(atob(body.base64), (c) => c.charCodeAt(0));
       const { error } = await bucket().upload(path, bytes, { upsert: true, contentType: body.contentType || "application/octet-stream" });
       if (error) throw new Refusal(error.message);
@@ -66,12 +78,13 @@ async function handle(req: Request): Promise<unknown> {
     }
     case "upload_url": {
       const path = `${me}/${cleanPath(body.path)}`;
+      await rpc("register_file", { path, gui: body.gui ?? null, group_id: body.group_id ?? null });
       const { data, error } = await bucket().createSignedUploadUrl(path, { upsert: true });
       if (error) throw new Refusal(error.message);
       return { path, url: data.signedUrl };
     }
     case "urls": {
-      const paths = [...new Set(((body.paths || []) as unknown[]).map(cleanPath))].slice(0, 500);
+      const paths = await allowedOf(rpc, [...new Set(((body.paths || []) as unknown[]).map(cleanPath))].slice(0, 500));
       if (!paths.length) return { links: {} };
       const { data, error } = await bucket().createSignedUrls(paths, LINK_SECONDS);
       if (error) throw new Refusal(error.message);
@@ -81,8 +94,10 @@ async function handle(req: Request): Promise<unknown> {
       const folder = body.folder ? cleanPath(body.folder) : me;
       const { data, error } = await bucket().list(folder, { limit: 1000, sortBy: { column: "name", order: "asc" } });
       if (error) throw new Refusal(error.message);
+      const found = data.filter((f) => f.id);
+      const allowed = new Set(await allowedOf(rpc, found.map((f) => `${folder}/${f.name}`)));
       return {
-        files: data.filter((f) => f.id).map((f) => ({
+        files: found.filter((f) => allowed.has(`${folder}/${f.name}`)).map((f) => ({
           path: `${folder}/${f.name}`, size: f.metadata?.size ?? null, type: f.metadata?.mimetype ?? null, updated_at: f.updated_at,
         })),
       };

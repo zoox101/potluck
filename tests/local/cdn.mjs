@@ -47,7 +47,9 @@ export async function startCdn() {
     }
     send(404, 'not found');
   });
-  await new Promise((ok, fail) => server.once('error', fail).listen(443, '127.0.0.1', ok));
+  // macOS lets ordinary users take port 443 only on all addresses at once; still answer this computer only.
+  server.on('connection', (socket) => { if (!/^(::1|(::ffff:)?127\.)/.test(socket.remoteAddress ?? '')) socket.destroy(); });
+  await new Promise((ok, fail) => server.once('error', fail).listen(process.platform === 'darwin' ? { port: 443 } : { port: 443, host: '127.0.0.1' }, ok));
   return {
     serve: (url, body, type = 'text/javascript') => extra.set(url, { body, type }),
     requests: (url) => counts.get(url) ?? 0,

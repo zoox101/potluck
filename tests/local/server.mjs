@@ -9,6 +9,7 @@ import http from 'node:http';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import pg from 'pg';
+import { pglitePool } from './pglite-pool.mjs';
 
 const root = new URL('../..', import.meta.url).pathname;
 const conn = (database) => ({
@@ -16,14 +17,18 @@ const conn = (database) => ({
   user: process.env.PGUSER || 'postgres', database,
 });
 
-// Build database `name` with every migration applied; `before(db)` runs before migrations named >= `until`.
-export async function buildDatabase(name, { until = null, before = null } = {}) {
+async function serverPool(name) {
   const admin = new pg.Client(conn('postgres'));
   await admin.connect();
   await admin.query(`drop database if exists ${name} with (force)`);
   await admin.query(`create database ${name}`);
   await admin.end();
-  const pool = new pg.Pool(conn(name));
+  return new pg.Pool(conn(name));
+}
+
+// Build database `name` with every migration applied; `before(db)` runs before migrations named >= `until`.
+export async function buildDatabase(name, { until = null, before = null } = {}) {
+  const pool = process.env.POTLUCK_PGLITE ? await pglitePool() : await serverPool(name);
   await pool.query(readFileSync(join(root, 'tests/local/supabase-stub.sql'), 'utf8'));
   const files = readdirSync(join(root, 'supabase/migrations')).filter((f) => f.endsWith('.sql')).sort();
   let ranBefore = false;
@@ -83,7 +88,13 @@ function api(pool) {
     await call('claim_username', {}, { user });
     return user;
   }
-  return { pool, call, addMember, end: () => pool.end() };
+  // A group with everyone in it, for tests about people sharing things. Returns its id.
+  async function shareAll(owner, others, name = 'Everyone') {
+    const id = await call('create_group', { name }, { user: owner });
+    for (const u of others) await call('add_to_group', { group_id: id, username: u.username }, { user: owner });
+    return id;
+  }
+  return { pool, call, addMember, shareAll, end: () => pool.end() };
 }
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -127,7 +138,9 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
       }
     }
     if (url.pathname === '/storage/v1/object/sign/files' && req.method === 'POST') {
-      return json(res, 200, JSON.parse(body).paths.map((path) => (stored.has(path)
+      const { paths } = JSON.parse(body);
+      const allowed = await db.call('allowed_files', { paths }, { user: userFromToken(req.headers.authorization) }); // the storage rule
+      return json(res, 200, paths.map((path) => (stored.has(path) && path in allowed
         ? { path, error: null, signedURL: `/object/sign/files/${path}?token=t` } : { path, error: 'Either the object does not exist or you do not have access to it', signedURL: null })));
     }
     if (url.pathname.startsWith('/storage/v1/object/sign/files/')) {

@@ -126,7 +126,8 @@ test('turning history off stops new versions; dropping the table clears its hist
 });
 
 test('a shared table lets any member edit, delete and restore any row, with history of who did it', async () => {
-  await as(alex)('create_table', { name: 'trip', columns: [{ name: 'day', type: 'date' }, { name: 'title', type: 'text' }] });
+  await as(alex)('create_table', { name: 'trip', columns: [{ name: 'day', type: 'date' }, { name: 'title', type: 'text' }],
+    group_id: (await db.pool.query(`select id from app.groups where name = 'Ha Family'`)).rows[0].id });
   const row = await as(alex)('insert_row', { table_name: 'alex.trip', data: { day: '2026-12-16', title: 'alex plan' } });
   await assert.rejects(as(sam)('update_row', { table_name: 'alex.trip', id: row.id, data: { title: 'sam plan' } }), /not yours/);
   await assert.rejects(as(sam)('set_table_options', { table_name: 'alex.trip', shared: true }), /Only alex/);

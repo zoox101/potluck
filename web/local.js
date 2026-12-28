@@ -217,17 +217,18 @@ export class Store {
   #uses() { try { return JSON.parse(localStorage.getItem(`potluck:uses:${this.uid}`)) ?? {}; } catch { return {}; } }
 
   // One SELECT, run on the server. Without a connection: its last result on this device, if there is one.
-  async query(sql) {
-    const text = String(sql ?? '').trim().replace(/[;\s]+$/, '');
+  // `gui`: the app asking, whose approved tables are all the server lets it read.
+  async query(sql, gui = null) {
+    const text = String(sql ?? '').trim().replace(/[;\s]+$/, ''), kept = `${gui ?? ''}\n${text}`;
     if (this.status.pending) await this.sync(); // so it sees what was just written here
     try {
-      const rows = await this.rpc('query', { sql: text });
-      this.#keepResult(text, rows).catch(() => {});
+      const rows = await this.rpc('query', { sql: text, gui });
+      this.#keepResult(kept, rows).catch(() => {});
       return rows;
     } catch (err) {
       if (!isOffline(err)) throw err;
-      const kept = await this.#keptResult(text).catch(() => null);
-      if (kept) return kept.rows;
+      const last = await this.#keptResult(kept).catch(() => null);
+      if (last) return last.rows;
       throw err;
     }
   }
@@ -527,7 +528,7 @@ export class Store {
   }
 
   // describe(): keep it for the shell and apps, fetch tables whose columns changed (the server doesn't count
-  // that as a change to their rows), and forget dropped ones.
+  // that as a change to their rows), and forget those dropped or no longer shared with this member.
   async #reconcile() {
     const info = await this.rpc('describe');
     this.#keepInfo(info);
@@ -548,6 +549,7 @@ export class Store {
         tx.objectStore('meta').put(now, 'tables');
       });
       for (const t of dropped) this.tables.delete(t);
+      if (dropped.length) await caches.delete(this.#resultsName()); // they may hold rows of a table no longer shared
     }
   }
 

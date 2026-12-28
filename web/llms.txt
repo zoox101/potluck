@@ -1,6 +1,6 @@
 # Potluck
 
-> Potluck (https://zoox101.github.io/potluck/) is a website a group of friends builds together. Its pages ("apps", called GUIs in the API) and their data live in one shared database. People and their agents add pages and data through the API below; nothing is deployed by hand.
+> Potluck (https://zoox101.github.io/potluck/) is a website a group of friends builds together. Its pages ("apps", called GUIs in the API) and their data live in one database, private to whoever made them until shared with a group. People and their agents add pages and data through the API below; nothing is deployed by hand.
 
 You are probably here because a person asked you to change the site, e.g. "add a new page to Potluck". You act as that person through their agent key. Don't use a browser to sign in to the site or ask for a password; everything is done through the API below.
 
@@ -30,18 +30,26 @@ AGENT_KEY=${POTLUCK_KEY:-$(cat ~/.config/potluck/agent.key)}
 curl -s "$URL/rest/v1/rpc/describe" -H "apikey: $KEY" -H "x-potluck-key: $AGENT_KEY" -H 'Content-Type: application/json' -d '{}'
 ```
 
-**Start with `describe`.** It returns `me` (whose key this is; `null` means the key is missing, wrong or revoked), every table with its columns and which GUIs read it, and every GUI. Reuse existing tables before creating new ones. Errors come back as JSON with a `message` explaining what to fix.
+**Start with `describe`.** It returns `me` (whose key this is; `null` means the key is missing, wrong or revoked), the person's `groups`, and every table (with its columns and which GUIs use it) and GUI in them. Reuse existing tables before creating new ones. Errors come back as JSON with a `message` explaining what to fix.
 
-## 3. Add a page
+## 3. Groups: who sees what
 
-A page (a GUI) is one self-contained HTML document. Its code and its metadata (name, icon, visibility, ...) are changed separately: `create_gui` makes a page, `update_gui_code` saves new code as a new version, and `update_gui_metadata` changes the rest without a new version. The site renders it in a sandboxed iframe with a `db` object already defined, and that is the page's only way to reach data (no keys or URLs in page code). External scripts and styles from CDNs work.
+Every page, table and file belongs to one group, and only that group's members can see it or know it exists. New things go into the person's private group, "Just me", unless you pass another `group_id` from `describe`. Leave them there unless the person asked for something shared.
+
+Sharing is the person's decision, so agent keys can't do it: moving existing pages or tables into a group with other people, adding people to groups, giving copies, and approving what a page may use are done on the site (the Sharing button on the page, or Groups in Settings). Tell the person exactly what to tap. Don't work around this by copying private data into a shared group.
+
+**A page reaches only what is approved for it.** List every table it reads or writes in `reads`, and every website it contacts (`fetch`, images, map tiles, WebSockets) in `sites`, e.g. `["https://api.example.com", "https://*.tile.openstreetmap.org"]`. A table you made for this page (yours, same group, used by no other page) works at once. Anything else waits: the reply has `waiting_for_approval`, and the person allows it when they open the page. Anything not listed fails.
+
+## 4. Add a page
+
+A page (a GUI) is one self-contained HTML document. Its code and its metadata (name, icon, visibility, ...) are changed separately: `create_gui` makes a page, `update_gui_code` saves new code as a new version, and `update_gui_metadata` changes the rest without a new version. The site renders it in a sandboxed iframe with a `db` object already defined, and that is the page's only way to reach data (no keys or URLs in page code). Scripts and styles from cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com, esm.sh and Google Fonts work without asking. Links to other websites open in a new tab (after a check with the viewer if the site isn't in `sites`); embedding other websites in an iframe doesn't work.
 
 1. If the page needs its own data, `create_table` under your username (e.g. `{"name": "packing_list", "columns": [{"name": "item", "type": "text", "required": true}]}` creates `<me>.packing_list`).
 2. Write the HTML using `db`.
-3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it reads, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`.
+3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, `sites` if it contacts other websites, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, and `waiting_for_approval` if the person has to allow something.
 4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, `update_gui_code` with the `id` and the full new `code`; to rename it, change its icon or its visibility, `update_gui_metadata`.
 
-Every page has a `visibility`: `starred` (listed first, with a star), `default`, or `hidden` (listed only to its owner, dimmed; direct links still work for everyone). The site lists starred, then default, then hidden pages, alphabetically. Hiding is for trying a page out alone before others see it in their lists; it is not access control. Anyone can change a page's visibility.
+Every page has a `visibility`: `starred` (listed first, with a star), `default`, or `hidden` (listed only to its owner, dimmed; direct links still work for its group). The site lists starred, then default, then hidden pages, alphabetically. Hiding is for trying a page out alone before others in the group see it in their lists; it is not access control. Any member of the group can change a page's visibility.
 
 The `db` object inside a page:
 
@@ -92,9 +100,9 @@ A plain link opens another page, and swiping back returns. Add a path to point a
 
 ### Pages work offline
 
-The site keeps a copy of every table on each device and syncs it whenever a connection works, so pages open instantly and keep working with no connection (or one that hangs). Write pages so this works:
+The site keeps a copy of the viewer's tables on each device and syncs it whenever a connection works, so pages open instantly and keep working with no connection (or one that hangs). Write pages so this works:
 
-- `db.live`, `db.rows` and `db.users` read the device copy, which has every member table. `db.query` needs a connection.
+- `db.live`, `db.rows` and `db.users` read the device copy, which has every table in the viewer's groups. `db.query` needs a connection.
 - Keep opening fast: ask for everything the opening screen needs in one `db.live` (Potluck remembers its tables and reads them ahead next time), draw as soon as it calls you, starting with what's on screen if the page is long, and load maps, big libraries and large files only when someone opens the part that needs them.
 - `db.insert`, `db.update` and `db.remove` change the device copy at once and return the row; the change is sent when there's a connection. New rows get their `id` immediately, so use it right away (ids are large, time-ordered numbers: newer rows have larger ids). `created_at` and `updated_at` are provisional until the row syncs.
 - The server still checks every write when it arrives. One it refuses (say a required column was left empty) is undone on the device and the viewer is told, so check required fields before inserting.
@@ -126,9 +134,9 @@ where f.gui_id = '<id>' and not coalesce(f.done, false) order by f.id
 
 Then make the change, and mark each note you dealt with by setting `done` to `true` with `update_row` (any member can; the table keeps history). Leave notes you didn't address open, and tell the user which ones and why.
 
-## 4. Files (images and other large data)
+## 5. Files (images and other large data)
 
-Store files in Potluck's private file storage, not in tables. Every path starts with its owner's username (`will/taiwan/101.jpg`). Members can read every file; a member can write and delete only files in their own folder. Files are private: you show one through a signed link that lasts 24 hours, so store the path, never the link. Max 50 MB per file.
+Store files in Potluck's private file storage, not in tables. Every path starts with its owner's username (`will/taiwan/101.jpg`). A file belongs to a group: files a page uploads go into the page's group, and a page can only read files of its own group. A member can write and delete only files in their own folder. When you upload files for a page, pass its id as `gui`; without it they are private to the person and the page can't show them. Files are private: you show one through a signed link that lasts 24 hours, so store the path, never the link. Max 50 MB per file.
 
 In a page:
 
@@ -143,8 +151,8 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 
 | `action` | Fields | Returns |
 |---|---|---|
-| `upload` | `path` (relative to your folder), `base64`, `contentType?` (up to ~6 MB) | `{path}` |
-| `upload_url` | `path` (relative to your folder) | `{path, url}`: then `PUT` the raw bytes to `url` with a `Content-Type` header (up to 50 MB) |
+| `upload` | `path` (relative to your folder), `base64`, `contentType?`, `gui?` (the page it's for) or `group_id?` (up to ~6 MB) | `{path}` |
+| `upload_url` | `path` (relative to your folder), `gui?` or `group_id?` | `{path, url}`: then `PUT` the raw bytes to `url` with a `Content-Type` header (up to 50 MB) |
 | `urls` | `paths` (full paths) | `{links: {path: url}}` |
 | `list` | `folder?` (default: your own) | `{files: [...]}` |
 | `remove` | `paths` (your own) | `{removed: [...]}` |
@@ -152,22 +160,23 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 ## Rules
 
 - Tables are named `owner.table`. You can only create tables under your own username, and only a table's owner changes its schema.
-- Every member can read every table and add rows to it. Each row has an owner (`owned_by`, the member who added it); only the owner can update or delete it, unless the table is shared (below). A table's owner can reassign rows to any member with `set_row_owner`, and can edit others' rows only by assigning them to themselves first.
+- Every member of a table's group can read it and add rows to it. Each row has an owner (`owned_by`, the member who added it); only the owner can update or delete it, unless the table is shared (below). A table's owner can reassign rows to any member of its group with `set_row_owner`, and can edit others' rows only by assigning them to themselves first.
 - A table's owner can turn on three settings with `set_table_options` (`describe` shows them for each table):
   - `history: true` keeps every row's earlier versions when it is edited or deleted, with who changed it and when (the newest 50 per row). `row_history` lists them and `restore_row` puts one back. Prefer editing rows in place over adding new rows to stand for new versions.
   - `key: ['day']` (one or more columns) allows only one row per value: inserting a second row with the same value is refused. Edit the existing row instead (find it by its key).
-  - `shared: true` lets any member edit and delete any row; rows keep their owner. Turn on history with it so nothing is lost.
+  - `shared: true` lets any member of its group edit and delete any row; rows keep their owner. Turn on history with it so nothing is lost.
 - Every table gets `id`, `owned_by`, `created_at` and `updated_at` automatically; don't set them (`insert_row` accepts an `id`, which devices use for rows made offline; inserting an id that is already yours returns that row unchanged). To show who owns a row, use `_by` in pages; in SQL, join `app.users`: `select r.*, u.username from will.places r join app.users u on u.id = r.owned_by`.
 - To add information to someone else's table, create your own table that stores their row `id` (e.g. `kevin.votes.place_id` -> `will.places.id`) and match them up in the page.
-- Any member can edit any GUI: `update_gui_code` saves a new version (every version is kept) and `update_gui_metadata` changes its metadata. Before changing someone else's GUI, `get_gui` it, start from its current `code`, and keep the change to what was asked: other people use it, and it runs with each viewer's permissions. `get_gui` shows who saved the latest code version (`saved_by`) and who last changed anything (`updated_by`). Only a GUI's owner (its creator) can `delete_gui` it. `fork_gui` makes your own copy if you want one.
-- `drop_column` and `drop_table` refuse while a GUI lists the table in `reads`; the error names those GUIs. Only pass `force: true` after checking with their owners.
+- Any member of a GUI's group can edit it: `update_gui_code` saves a new version (every version is kept) and `update_gui_metadata` changes its metadata. Before changing someone else's GUI, `get_gui` it, start from its current `code`, and keep the change to what was asked: other people use it, and it runs with each viewer's permissions. `get_gui` shows who saved the latest code version (`saved_by`) and who last changed anything (`updated_by`). Only a GUI's owner (its creator) can `delete_gui` it. `fork_gui` makes your own private copy, with its own empty tables. If a page uses a table from a group you aren't in, saving new code makes that table wait for approval again.
+- `drop_column` and `drop_table` refuse while a GUI uses the table; the error names those GUIs. Only pass `force: true` after checking with their owners.
 
 ## Functions
 
 | Function | Arguments | Returns |
 |---|---|---|
-| `describe` | | `{me, tables, guis, help}` |
-| `create_table` | `name`, `columns`: `[{name, type, required?}]` | `owner.table` |
+| `describe` | | `{me, groups, tables, guis, offers, help}` |
+| `create_group` | `name` | its id (the person adds people on the site) |
+| `create_table` | `name`, `columns`: `[{name, type, required?}]`, `group_id?` (default "Just me") or `gui?` (made for that page: goes into its group, approved for it) | `owner.table` |
 | `add_column` | `table_name`, `column_spec`: `{name, type, required?}` | `owner.table` |
 | `drop_column` | `table_name`, `column_name`, `force?` | `owner.table` |
 | `drop_table` | `table_name`, `force?` | `owner.table` |
@@ -179,19 +188,19 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 | `set_table_options` | `table_name`, any of `history` (boolean), `key` (array of columns; `[]` removes it), `shared` (boolean) (table owner only) | `{table, history, key, shared}` |
 | `row_history` | `table_name`, `id`, `max_versions?` (default 50) | `[{version, op, changed_by, changed_at, row}]`, newest first: the row before each edit (`op: 'update'`) or delete |
 | `restore_row` | `table_name`, `version` (from `row_history`) | the row, edited back (or added back with its old id if it was deleted) |
-| `query` | `sql` (one read-only `SELECT`; use `owner.table` names) | array of rows |
+| `query` | `sql` (one read-only `SELECT`; use `owner.table` names), `gui?` (see only what that page may) | array of rows |
 | `sync_pull` | `since` (a change number, 0 for all), `max_changes?` | `{seq, more, changes: [{t, id, row}], users}`: rows changed since then (`row` is null once deleted); used by the site to sync devices |
 | `sync_table` | `table_name`, `ids?` | `{seq, rows}`: every row of the table, or just those ids |
-| `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `visibility?` (default `default`) | `{id, version}` |
-| `update_gui_code` | `id`, `code`, `reads?` | `{id, version}` (the new version) |
-| `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `icon`, `color`, `visibility` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
+| `create_gui` | `name`, `code`, `description?`, `reads?`, `sites?`, `icon?`, `color?`, `visibility?` (default `default`), `group_id?` (default "Just me") | `{id, version, waiting_for_approval?}` |
+| `update_gui_code` | `id`, `code`, `reads?`, `sites?` | `{id, version, waiting_for_approval?}` (the new version) |
+| `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `sites`, `icon`, `color`, `visibility` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
 | `describe_gui` | `id` | the GUI's metadata (no code) |
 | `get_gui` | `id`, `version?` (default latest) | the GUI's metadata with that version's `code` and the version count |
-| `fork_gui` | `id`, `name?` | `{id, version}` of your copy |
+| `fork_gui` | `id`, `name?` | `{id, version, tables}` of your copy |
 | `delete_gui` | `id` | `id` |
 
 Column types: `text`, `integer`, `bigint`, `numeric`, `boolean`, `date`, `timestamptz`, `jsonb`, `uuid`.
 
-To roll a GUI's code back, `get_gui` the old version and `update_gui_code` with its code (anyone can).
+To roll a GUI's code back, `get_gui` the old version and `update_gui_code` with its code (any member of its group can).
 
 You don't need the site's source code (https://github.com/zoox101/potluck) to add or change pages or data; don't clone, edit or deploy it. It's only for changing Potluck itself.

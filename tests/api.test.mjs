@@ -17,6 +17,8 @@ after(async () => {
 const a = await user(`ta_${tag}`);
 const b = await user(`tb_${tag}`);
 const T = `ta_${tag}.items`;
+const group_id = await a('create_group', { name: 'Test' }); // a and b share what the tests make in it
+await a('add_to_group', { group_id, username: `tb_${tag}` });
 const rejects = (p, re) => assert.rejects(p, re);
 
 test('anonymous callers are refused', async () => {
@@ -33,7 +35,7 @@ test('agent keys act as their owner, cannot make keys, and can be revoked', asyn
   const key = await a('create_api_key', { name: 'test agent' });
   const agent = keyClient(key);
   assert.equal((await agent('describe')).me, `ta_${tag}`);
-  assert.equal(await agent('create_table', { name: 'agent_made', columns: [{ name: 'note', type: 'text' }] }), `ta_${tag}.agent_made`);
+  assert.equal(await agent('create_table', { name: 'agent_made', group_id, columns: [{ name: 'note', type: 'text' }] }), `ta_${tag}.agent_made`);
   assert.equal(await agent('insert_rows', { table_name: `ta_${tag}.agent_made`, rows: [{ note: 'x' }, { note: 'y' }] }), 2);
   const [row] = await b('query', { sql: `select id, owned_by from ta_${tag}.agent_made limit 1` });
   await rejects(b('delete_row', { table_name: `ta_${tag}.agent_made`, id: row.id }), /not yours/);
@@ -111,7 +113,7 @@ test('the admin moves a member to a new email; username and sign-in follow', asy
 });
 
 test('owner creates a table; schema changes are owner-only', async () => {
-  assert.equal(await a('create_table', { name: 'items', columns: [{ name: 'label', type: 'text', required: true }] }), T);
+  assert.equal(await a('create_table', { name: 'items', group_id, columns: [{ name: 'label', type: 'text', required: true }] }), T);
   await rejects(a('create_table', { name: 'items' }), /already exists/);
   await rejects(a('create_table', { name: 'bad', columns: [{ name: 'x', type: 'money' }] }), /Unsupported type/);
   await rejects(b('add_column', { table_name: T, column_spec: { name: 'x' } }), /Only ta_/);
@@ -150,13 +152,13 @@ test('only the table owner reassigns rows; then only the new owner edits them', 
 });
 
 test('query is read-only and can join across users', async () => {
-  await b('create_table', { name: 'notes', columns: [{ name: 'item_id', type: 'bigint' }, { name: 'note', type: 'text' }] });
+  await b('create_table', { name: 'notes', group_id, columns: [{ name: 'item_id', type: 'bigint' }, { name: 'note', type: 'text' }] });
   const [item] = await a('query', { sql: `select id from ${T} where label = 'a1'` });
   await b('insert_row', { table_name: `tb_${tag}.notes`, data: { item_id: item.id, note: 'nice' } });
   const rows = await b('query', { sql: `select i.label, n.note from ${T} i join tb_${tag}.notes n on n.item_id = i.id;` });
   assert.deepEqual(rows, [{ label: 'a1', note: 'nice' }]);
   await rejects(a('query', { sql: `delete from ${T}` }), /syntax error|not allowed/);
-  await rejects(a('query', { sql: `select 1) q; drop table ${T}; select (1` }), /not allowed|cannot|syntax/);
+  await rejects(a('query', { sql: `select 1) q; drop table ${T}; select (1` }), /not allowed|cannot|syntax|must be owner/);
   await rejects(a('query', { sql: 'select * from auth.users' }), /permission denied/);
   await rejects(a('query', { sql: 'select * from app.allowed_emails' }), /permission denied/);
   assert.equal((await a('query', { sql: `select count(*)::int as n from ${T}` }))[0].n, 1);
@@ -164,7 +166,7 @@ test('query is read-only and can join across users', async () => {
 
 test('GUIs: anyone saves code versions, only the owner deletes, schema changes are guarded', async () => {
   await rejects(a('save_gui', { name: 'Old', code: 'x' }), /save_gui|function/);
-  const gui = await a('create_gui', { name: 'Items', code: '<p>v1</p>', reads: [T] });
+  const gui = await a('create_gui', { name: 'Items', code: '<p>v1</p>', reads: [T], group_id });
   assert.equal(gui.version, 1);
   assert.equal((await b('update_gui_code', { id: gui.id, code: '<p>b edit</p>' })).version, 2);
   const latest = await a('get_gui', { id: gui.id });
@@ -182,7 +184,7 @@ test('GUIs: anyone saves code versions, only the owner deletes, schema changes a
   assert.equal(forked.code, '<p>v2</p>');
   assert.equal((await a('get_gui', { id: gui.id, version: 1 })).code, '<p>v1</p>');
 
-  await rejects(a('drop_column', { table_name: T, column_name: 'qty' }), /These GUIs read/);
+  await rejects(a('drop_column', { table_name: T, column_name: 'qty' }), /These GUIs use/);
   await a('drop_column', { table_name: T, column_name: 'qty', force: true });
   const info = await a('describe');
   assert.equal(info.me, `ta_${tag}`);
@@ -190,7 +192,7 @@ test('GUIs: anyone saves code versions, only the owner deletes, schema changes a
 });
 
 test('GUI metadata changes without new versions; omitted fields are kept; forks copy icons', async () => {
-  const gui = await a('create_gui', { name: 'Icons', code: 'x', icon: 'map-pin', color: '#2f6fd6' });
+  const gui = await a('create_gui', { name: 'Icons', group_id, code: 'x', icon: 'map-pin', color: '#2f6fd6' });
   let g = await a('get_gui', { id: gui.id });
   assert.deepEqual([g.icon, g.color, g.visibility, g.updated_by], ['map-pin', '#2f6fd6', 'default', `ta_${tag}`]);
   await a('update_gui_code', { id: gui.id, code: 'y' });
@@ -215,7 +217,7 @@ test('GUI metadata changes without new versions; omitted fields are kept; forks 
   assert.deepEqual([g.icon, g.color, g.name], [null, null, 'Renamed']);
 });
 
-test('files: private bucket; members read all, write only their own folder; agent keys via the files function', async () => {
+test('files: private bucket; members read their groups\', write only their own folder; agent keys via the files function', async () => {
   const { SUPABASE_URL, SUPABASE_KEY } = await import('../web/config.js');
   const [ta, tb] = [await signIn(`ta_${tag}@example.com`), await signIn(`tb_${tag}@example.com`)];
   const storage = (token, method, path, body, type = 'text/plain') => fetch(`${SUPABASE_URL}/storage/v1/${path}`, {
@@ -225,6 +227,9 @@ test('files: private bucket; members read all, write only their own folder; agen
   assert.equal((await storage(ta, 'POST', `object/files/${mine}`, 'hi from a')).status, 200);
   assert.notEqual((await storage(ta, 'POST', `object/files/tb_${tag}/sneaky.txt`, 'x')).status, 200); // not in b's folder
   assert.notEqual((await fetch(`${SUPABASE_URL}/storage/v1/object/public/files/${mine}`)).status, 200); // bucket isn't public
+  const shut = await (await storage(tb, 'POST', `object/sign/files/${mine}`, JSON.stringify({ expiresIn: 60 }), 'application/json')).json();
+  assert.equal(shut.signedURL, undefined); // not shared with b yet
+  await a('register_file', { path: mine, group_id });
   const signed = await (await storage(tb, 'POST', `object/sign/files/${mine}`, JSON.stringify({ expiresIn: 60 }), 'application/json')).json();
   assert.equal(await (await fetch(`${SUPABASE_URL}/storage/v1${signed.signedURL}`)).text(), 'hi from a'); // b reads a's file
   await storage(tb, 'DELETE', `object/files/${mine}`);

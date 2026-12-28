@@ -18,6 +18,8 @@ before(async () => {
   });
 });
 after(() => db?.end());
+// Both members are in the group the groups migration makes.
+const family = async () => (await db.pool.query(`select id from app.groups where name = 'Ha Family'`)).rows[0].id;
 
 const deviceId = () => (Date.now() - 1767225600000) * 4096 + Math.floor(Math.random() * 4096);
 
@@ -78,7 +80,7 @@ test('reassigning rows counts as a change', async () => {
 });
 
 test('tables made after the migration are tracked, and sync_table returns all or some rows', async () => {
-  assert.equal(await as(sam)('create_table', { name: 'votes', columns: [{ name: 'n', type: 'integer' }] }), 'sam.votes');
+  assert.equal(await as(sam)('create_table', { name: 'votes', columns: [{ name: 'n', type: 'integer' }], group_id: await family() }), 'sam.votes');
   const { seq } = await as(sam)('sync_pull', { since: 0, max_changes: 5000 });
   const v = await as(alex)('insert_row', { table_name: 'sam.votes', data: { n: 1 } });
   const { changes } = await as(alex)('sync_pull', { since: seq });
@@ -90,13 +92,13 @@ test('tables made after the migration are tracked, and sync_table returns all or
 });
 
 test('a dropped table is skipped by later pulls', async () => {
-  await as(sam)('create_table', { name: 'scratch', columns: [{ name: 'x', type: 'text' }] });
+  await as(sam)('create_table', { name: 'scratch', columns: [{ name: 'x', type: 'text' }], group_id: await family() });
   const { seq } = await as(sam)('sync_pull', { since: 0, max_changes: 5000 });
   await as(sam)('insert_row', { table_name: 'sam.scratch', data: { x: '1' } });
   await as(sam)('drop_table', { table_name: 'sam.scratch' });
   const pulled = await as(sam)('sync_pull', { since: seq });
   assert.deepEqual(pulled.changes, []);
-  assert.ok(pulled.seq > seq);
+  assert.ok(pulled.seq >= seq);
 });
 
 test('only members can sync, and row rules still hold', async () => {

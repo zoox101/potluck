@@ -229,12 +229,14 @@ function renderTop(title, g = null, version = null, versionTitle = '') {
     <span class="ver-state" id="verstate" data-label="${version ? `${/^\d+$/.test(version) ? 'v' : ''}${esc(version)}` : ''}" data-about="${esc(versionTitle || `Version ${version} of this app is running on this device`)}"></span>
     <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span><span class="dl" aria-hidden="true"></span></button>
     ${g ? `<button class="icon-button feedback" id="feedback" aria-controls="feedbackpanel" aria-label="Feedback on this app" title="Feedback on this app">${icon('message-square-plus')}<span class="count"></span></button>` : ''}
+    ${g ? `<button class="icon-button" id="share" aria-controls="sharepanel" aria-label="Sharing" title="Sharing">${icon(groupOf(g)?.personal ? 'lock' : 'users')}</button>` : ''}
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
   topBar.querySelector('#menu').onclick = openDrawer;
   topBar.querySelector('#syncstatus').onclick = toggleSyncPanel;
   drawSyncStatus();
   drawDownload();
   topBar.querySelector('#copylink').onclick = act(copyLink);
+  topBar.querySelector('#share')?.addEventListener('click', (e) => toggleSharePanel(e, g.id));
   const fb = topBar.querySelector('#feedback');
   if (fb) { fb.onclick = toggleFeedbackPanel; drawFeedback(); }
   hydrateTiles(topBar);
@@ -425,17 +427,27 @@ function renderDashboard() {
   renderTop('Potluck', null, BUILD, `Potluck version ${BUILD} (${COMMIT}) is running on this device`);
   drawShellVersion();
   main.innerHTML = `
+    ${(info.offers ?? []).map((o) => `<div class="card offer" data-offer="${esc(o.id)}"><span><strong>${esc(o.from)}</strong> gave you a copy of <strong>${esc(o.app)}</strong>, with its own empty data.</span>
+      <div class="row"><button class="primary" data-take>Add it</button><button data-drop>No thanks</button></div></div>`).join('')}
     <h1>Apps</h1>
     <div class="apps">${listedApps().map((g) => `
       <a class="app-card ${g.visibility === 'hidden' ? 'is-hidden' : ''}" href="#/gui/${g.id}">
         <span class="card-top">${tile(g, 'lg')}<span class="marks" data-app="${g.id}">${badge(g, true)}</span></span>
         <strong>${esc(g.name)}</strong>
         ${g.description ? `<span class="desc">${esc(g.description)}</span>` : ''}
-        <span class="by">by ${esc(g.owner)} · v${g.version}</span>
+        <span class="by">${groupOf(g)?.personal ? `${icon('lock')} Only you` : `${esc(groupOf(g)?.name ?? '')} · by ${esc(g.owner)}`} · v${g.version}</span>
       </a>`).join('') || '<p class="muted">No apps yet. Ask your agent to add one.</p>'}
     </div>`;
   hydrateTiles(main);
   markDownloads();
+  main.querySelectorAll('[data-offer]').forEach((box) => {
+    const answer = (take) => act(async () => {
+      const made = await online('answer_copy', { offer: box.dataset.offer, take });
+      if (take) location.hash = `#/gui/${made.id}`; else renderDashboard();
+    });
+    box.querySelector('[data-take]').onclick = answer(true);
+    box.querySelector('[data-drop]').onclick = answer(false);
+  });
 }
 
 // Apps as listed: starred, then default, then hidden (hidden ones only for their owner); A-Z within each.
@@ -468,6 +480,11 @@ function renderSettings() {
         </div>
       </section>
       <section>
+        <div class="row"><h2 style="margin-right:auto">Groups</h2><button id="newgroup">New group</button></div>
+        <p class="muted" style="margin:0">Everything in a group is shared with everyone in it. New apps start in "Just me".</p>
+        <div id="groups" class="grid"></div>
+      </section>
+      <section>
         <div class="row"><h2 style="margin-right:auto">Agent keys</h2><button id="newkey">New key</button></div>
         <p class="muted" style="margin:0">A key lets your agent change the site as you, following <a href="llms.txt">the agent instructions</a>. Keys can't create other keys.</p>
         <div id="newkeybox"></div>
@@ -475,6 +492,11 @@ function renderSettings() {
       </section>
     </div>`;
   main.querySelector('#out').onclick = act(signOut);
+  renderGroups();
+  main.querySelector('#newgroup').onclick = act(async () => {
+    const name = prompt('Name the group (e.g. "Taiwan Trip")')?.trim();
+    if (name) { await online('create_group', { name }); renderGroups(); }
+  });
   renderKeys();
   main.querySelector('#newkey').onclick = act(async () => {
     const name = prompt('What is this key for? (e.g. "Claude Code on laptop")');
@@ -542,14 +564,15 @@ async function renderGui(id, turn, path) {
   main.className = 'full';
   main.innerHTML = '';
   const frame = document.createElement('iframe');
-  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation');
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-top-navigation-by-user-activation');
   frame.title = meta.name;
   main.append(frame);
   const unbridge = bridge(frame, id);
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
   cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
-  frame.srcdoc = withSdk(gui.doc, path);
+  frame.srcdoc = withSdk(gui.doc, path, listed?.sites ?? gui.sites ?? []);
+  drawAsks(id);
 }
 
 // The version in the top bar, colored by what we know: green when checked and newest, gray when offline or not
@@ -599,12 +622,46 @@ function drawShellVersion() {
   else setVersionState(checked());
 }
 
-// Put the SDK first in <head> so GUI scripts can use `db` right away.
-function withSdk(code, path) {
+// The app's page with, before anything of its own: a policy naming the websites it may contact, and the SDK.
+// Well-known libraries' CDNs are open to every app, for scripts and styles only.
+const CDNS = 'https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://esm.sh https://fonts.googleapis.com https://fonts.gstatic.com';
+const SITE_RE = /^(https|wss):\/\/(\*\.)?[a-z0-9.-]+(:\d+)?$/;
+function policy(sites) {
+  const ok = sites.filter((x) => SITE_RE.test(x)).join(' ');
+  const files = `${SUPABASE_URL}/storage/v1/object/sign/files/`;
+  return [`default-src 'none'`, `script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data: blob: ${CDNS} ${ok}`,
+    `style-src 'unsafe-inline' data: blob: ${CDNS} ${ok}`, `font-src data: blob: ${CDNS} ${ok}`, `img-src data: blob: ${files} ${ok}`,
+    `media-src data: blob: ${files} ${ok}`, `connect-src data: blob: ${files} ${ok}`, `worker-src data: blob:`, `form-action 'none'`, `base-uri 'none'`].join('; ');
+}
+function withSdk(code, path, sites) {
   try { path = decodeURIComponent(path); } catch {}
   const shell = location.href.split('#')[0];
-  const sdk = `${SDK}<script>db.path = ${JSON.stringify(path).replace(/</g, '\\u003c')}; window.__potluckShell = ${JSON.stringify(shell).replace(/</g, '\\u003c')};</script>`;
-  return /<head[^>]*>/i.test(code) ? code.replace(/<head[^>]*>/i, (m) => m + sdk) : sdk + code;
+  const first = `<meta http-equiv="Content-Security-Policy" content="${policy(sites)}">${SDK}<script>db.path = ${JSON.stringify(path).replace(/</g, '\\u003c')}; window.__potluckShell = ${JSON.stringify(shell).replace(/</g, '\\u003c')};</script>`;
+  // First of all, whatever the code starts with: a script ahead of the policy would run without it.
+  const doctype = /^(\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.test(code) ? '<!doctype html>' : '';
+  return doctype + first + code;
+}
+
+// A link or window.open to another website. Sites allowed for the app open at once; others ask first, showing
+// the whole address, since it can carry data out.
+function openExternal(s, id, href) {
+  let url; try { url = new URL(href); } catch { return; }
+  if (!/^(https?|mailto|tel|sms|geo|maps):$/.test(url.protocol)) return;
+  const allowed = (guiInfo(s, id)?.sites ?? []).some((x) => {
+    const host = x.replace(/^\w+:\/\//, '');
+    return url.protocol === 'https:' && (host.startsWith('*.') ? url.host.endsWith(host.slice(1)) : url.host === host);
+  });
+  const tab = allowed && window.open(url.href, '_blank');
+  if (tab) { tab.opener = null; return; }
+  document.getElementById('leaving')?.remove();
+  const box = Object.assign(document.createElement('dialog'), { id: 'leaving', className: 'card' });
+  box.innerHTML = `<strong>Open ${esc(url.host || url.protocol.slice(0, -1))}?</strong><span class="muted address">${esc(url.href)}</span>
+    <div class="row"><a class="button primary" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">Open</a><button id="stay">Stay here</button></div>`;
+  document.body.append(box);
+  box.onclose = () => box.remove();
+  box.querySelector('a').onclick = () => setTimeout(() => box.close(), 0);
+  box.querySelector('#stay').onclick = () => box.close();
+  box.showModal();
 }
 
 // Links between apps. The tap in the app changes the address itself (see sdk.js), so the new history entry is the
@@ -645,8 +702,9 @@ function bridge(frame, id) {
     const m = e.data || {};
     if (m.type === 'call') {
       try {
+        if (m.method === 'rows') Object.values(m.args.wanted).forEach(([table]) => mustUse(s, id, table));
         if (opening && m.method === 'rows') { opening = false; s.used(id, Object.values(m.args.wanted).map(([table]) => table)); }
-        const data = m.method === 'offline' ? await offerDownload(id, m.args) : await handle(s, m.method, m.args || {});
+        const data = m.method === 'offline' ? await offerDownload(id, m.args) : await handle(s, m.method, m.args || {}, id);
         send({ type: 'reply', id: m.id, data });
       } catch (err) {
         send({ type: 'reply', id: m.id, error: err.message });
@@ -660,7 +718,8 @@ function bridge(frame, id) {
     if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');
     if (m.type === 'geo-watch') watchLocation(m.sub, !!m.precise);
     if (m.type === 'geo-stop') stopLocation(m.sub);
-    if (m.type === 'subscribe') {
+    if (m.type === 'external') openExternal(s, id, String(m.url));
+    if (m.type === 'subscribe' && mayUse(s, id, String(m.table))) {
       unsubs.push(s.subscribe(String(m.table), (payload) => send({ type: 'change', sub: m.sub, payload })));
       nudgeOnChange(s, String(m.table));
     }
@@ -686,19 +745,35 @@ function bridge(frame, id) {
   return () => { removeEventListener('message', onMessage); unsubs.forEach((u) => u()); };
 }
 
-// Rows are read and written on the device; SQL and schema changes need the server.
-async function handle(s, method, args) {
-  if (FILE_METHODS[method]) return FILE_METHODS[method](args);
+// An app reaches only the tables approved for it (`reads`), its own group's files, and its own metadata. Its
+// frame has no other way in, so checking here is enough; SQL is checked on the server.
+const guiInfo = (s, id) => s.info?.guis?.find((g) => g.id === id);
+const mayUse = (s, id, table) => !!guiInfo(s, id)?.reads.includes(table);
+function mustUse(s, id, table) {
+  if (mayUse(s, id, table)) return;
+  throw new Error(guiInfo(s, id)?.asks?.tables.includes(table) ? `This app is waiting for permission to use ${table}`
+    : `This app can't use ${table}: list it in the app's \`reads\``);
+}
+
+// Rows are read and written on the device; SQL and schema changes need the server. `id`: the app asking (none:
+// the shell itself).
+async function handle(s, method, args, id = null) {
+  if (FILE_METHODS[method]) return FILE_METHODS[method](args, id);
   if (!ALLOWED.has(method)) throw new Error(`Unknown method ${method}`);
+  if (id && 'table_name' in args) mustUse(s, id, String(args.table_name));
+  if (id && method === 'create_table') args = { name: args.name, columns: args.columns, gui: id };
   switch (method) {
     case 'rows': return s.rowsOf(args.wanted);
-    case 'query': return s.query(args.sql);
+    case 'query': return s.query(args.sql, id);
     case 'users': return s.users();
     case 'insert_row': return s.insert(args.table_name, args.data);
     case 'insert_rows': return s.insertRows(args.table_name, args.rows);
     case 'update_row': return s.update(args.table_name, args.id, args.data);
     case 'delete_row': return s.remove(args.table_name, args.id);
-    case 'describe': return s.describe();
+    case 'describe': {
+      const d = s.describe(), g = guiInfo(s, id);
+      return id && d ? { ...d, tables: d.tables.filter((t) => mayUse(s, id, t.table)), guis: d.guis.filter((x) => x === g) } : d;
+    }
     case 'sync_now': return s.sync();
     default:
       try {
@@ -740,6 +815,9 @@ function openStore(user) {
     info = { ...fresh, email: user.email };
     const [, route] = location.hash.split('/');
     if ((!route || route === 'view') && drawer.hidden) renderDashboard();
+    if (route === 'settings') renderGroups();
+    if (route === 'gui') appChanged();
+    tidyFiles(s).catch((err) => console.warn('[potluck] files not tidied', err));
   });
   s.syncSoon(0);
 }
@@ -873,29 +951,70 @@ async function parallel(items, n, fn) {
   const queue = [...items];
   await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
 }
+// Each kept file is marked with its group. An app gets only files of its own group, also offline.
+const GROUP = 'X-Potluck-Group';
+const keepFile = async (path, blob, group) => (await fileCache()).put(fileKey(path),
+  new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream', [GROUP]: group ?? '' } }));
+async function keptFile(cache, path, id) {
+  const hit = await cache.match(fileKey(path));
+  if (!hit) return null;
+  const group = guiInfo(store, id)?.group;
+  return !group || hit.headers.get(GROUP) === group ? hit : null;
+}
+// Signed links for the files this app may read: [{path, signedUrl, group}], signedUrl null for any it may not.
+async function signFiles(paths, id) {
+  let allowed;
+  try { allowed = await rpc('allowed_files', { paths, gui: id }); } catch (err) { return { error: err }; }
+  const mine = paths.filter((p) => p in allowed);
+  const { data, error } = mine.length ? await files().createSignedUrls(mine, FILE_LINK_SECONDS) : { data: [] };
+  if (error) return { error };
+  const urls = new Map(data.map((d) => [d.path, d.signedUrl]));
+  return { data: paths.map((path) => ({ path, signedUrl: urls.get(path) ?? null, group: allowed[path] })) };
+}
+// After groups change: forget files no longer shared with this member, and mark those kept before groups existed.
+async function tidyFiles(s) {
+  const groups = new Set((s.info?.groups ?? []).map((g) => g.id));
+  if (!groups.size) return;
+  const cache = await caches.open(`potluck-files2-${s.uid}`), unmarked = [];
+  for (const req of await cache.keys()) {
+    const group = (await cache.match(req))?.headers.get(GROUP);
+    if (group === null) unmarked.push(req); else if (group && !groups.has(group)) await cache.delete(req);
+  }
+  if (!unmarked.length) return;
+  const pathOf = (req) => new URL(req.url).pathname.split(`/${s.uid}/file/`)[1].split('/').map(decodeURIComponent).join('/');
+  const allowed = await rpc('allowed_files', { paths: unmarked.map(pathOf) });
+  for (const req of unmarked) {
+    const path = pathOf(req);
+    if (!(path in allowed)) { await cache.delete(req); continue; }
+    const blob = await (await cache.match(req)).blob();
+    await cache.put(req, new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream', [GROUP]: allowed[path] ?? '' } }));
+  }
+}
+
 const FILE_METHODS = {
-  async file_upload({ path, file, contentType }) {
+  async file_upload({ path, file, contentType }, id) {
     const full = `${info.me}/${cleanPath(path)}`;
     const type = contentType || file?.type || 'application/octet-stream';
+    await rpc('register_file', { path: full, gui: id }).catch((err) => { throw isOffline(err) ? new Error("Uploading needs an internet connection. Try again when you're online.") : err; });
     const { error } = await files().upload(full, file, { upsert: true, contentType: type });
     if (error) throw storageError(error, 'Uploading');
-    await (await fileCache()).put(fileKey(full), new Response(file, { headers: { 'Content-Type': type } })).catch(() => {});
+    await keepFile(full, new Blob([file], { type }), guiInfo(store, id)?.group).catch(() => {});
     return full;
   },
   // {path: Blob}, or the signed link if a copy couldn't be kept, or {error} if it can't be had.
-  async file_urls({ paths }) {
+  async file_urls({ paths }, id) {
     const list = [...new Set((paths || []).map(cleanPath))].slice(0, 500);
     const out = {};
     const cache = await fileCache();
     const missing = [];
     for (const p of list) {
-      const hit = await cache.match(fileKey(p));
+      const hit = await keptFile(cache, p, id);
       if (hit) out[p] = await hit.blob(); else missing.push(p);
     }
     if (!missing.length) return out;
-    const { data, error } = await files().createSignedUrls(missing, FILE_LINK_SECONDS);
+    const { data, error } = await signFiles(missing, id);
     if (error) {
-      const offline = /fetch|network|abort|timeout/i.test(`${error.name} ${error.message}`);
+      const offline = isOffline(error) || /fetch|network|abort|timeout/i.test(`${error.name} ${error.message}`);
       for (const p of missing) out[p] = { error: offline ? `${p} isn't on this device yet, and there's no connection` : error.message };
       return out;
     }
@@ -905,7 +1024,7 @@ const FILE_METHODS = {
         const res = await fetchWithTimeout(d.signedUrl, {}, 60000);
         if (!res.ok) throw new Error(res.statusText);
         const blob = await res.blob();
-        await cache.put(fileKey(d.path), new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream' } }));
+        await keepFile(d.path, blob, d.group);
         out[d.path] = blob;
       } catch {
         out[d.path] = d.signedUrl;
@@ -913,22 +1032,27 @@ const FILE_METHODS = {
     });
     return out;
   },
-  async file_list({ folder }) {
+  async file_list({ folder }, id) {
     const dir = folder ? cleanPath(folder) : info.me;
-    const key = `potluck:files:${store.uid}:${dir}`;
-    const { data, error } = await files().list(dir, { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
-    if (error) {
+    const key = `potluck:files:${store.uid}:${id}:${dir}`;
+    try {
+      const { data, error } = await files().list(dir, { limit: 1000, sortBy: { column: 'name', order: 'asc' } });
+      if (error) throw storageError(error, 'Listing files');
+      const all = data.filter((f) => f.id).map((f) => ({ path: `${dir}/${f.name}`, size: f.metadata?.size ?? null, type: f.metadata?.mimetype ?? null, updated_at: f.updated_at }));
+      const allowed = await rpc('allowed_files', { paths: all.map((f) => f.path), gui: id });
+      const list = all.filter((f) => f.path in allowed);
+      try { localStorage.setItem(key, JSON.stringify(list)); } catch {}
+      return list;
+    } catch (err) {
       const kept = localStorage.getItem(key);
       if (kept) return JSON.parse(kept);
-      throw storageError(error, 'Listing files');
+      throw err;
     }
-    const list = data.filter((f) => f.id).map((f) => ({ path: `${dir}/${f.name}`, size: f.metadata?.size ?? null, type: f.metadata?.mimetype ?? null, updated_at: f.updated_at }));
-    try { localStorage.setItem(key, JSON.stringify(list)); } catch {}
-    return list;
   },
-  async file_remove({ path }) {
+  async file_remove({ path }, id) {
     const full = cleanPath(path);
     if (!full.startsWith(`${info.me}/`)) throw new Error('You can only remove your own files');
+    if (!(full in await rpc('allowed_files', { paths: [full], gui: id }))) throw new Error(`File not found: ${full}`);
     const { error } = await files().remove([full]);
     if (error) throw storageError(error, 'Removing files');
     await (await fileCache()).delete(fileKey(full));
@@ -948,6 +1072,8 @@ function watchFeedback(id, version) {
   if (!s || !/^[\w-]+$/.test(id)) return () => {};
   const load = async () => {
     try {
+      // The notes belong to one group, so only its apps have them: a private app's shouldn't be read by others.
+      if (guiInfo(s, id)?.group !== s.info?.tables?.find((t) => t.table === FEEDBACK)?.group) return;
       const rows = await s.rows(FEEDBACK, { where: { gui_id: id }, sort: '-id' });
       if (feedback.id !== id) return;
       feedback.rows = rows;
@@ -986,8 +1112,8 @@ function toggleFeedbackPanel(e) {
   panel.hidden = !panel.hidden;
   if (!panel.hidden) { drawFeedbackPanel(true); panel.querySelector('#fbnote')?.focus(); }
 }
-function closeFeedbackPanel() { const p = document.getElementById('feedbackpanel'); if (p) p.hidden = true; }
-addEventListener('click', (e) => { if (!e.target.closest('#feedbackpanel, #feedback')) closeFeedbackPanel(); });
+function closeFeedbackPanel() { for (const p of document.querySelectorAll('#feedbackpanel, #sharepanel')) p.hidden = true; }
+addEventListener('click', (e) => { if (!e.target.closest('#feedbackpanel, #feedback, #sharepanel, #share')) closeFeedbackPanel(); });
 function drawFeedbackPanel(fresh = false) {
   const panel = document.getElementById('feedbackpanel');
   if (!panel) return;
@@ -1025,6 +1151,133 @@ function drawFeedbackPanel(fresh = false) {
 }
 const decodeSafe = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
 
+// ---------- groups, sharing and what an app may use ----------
+
+// Every app, table and file is in one group; the people in it see it. The server enforces all of this, and
+// refuses agent keys for whatever shares something.
+const groupOf = (g) => info?.groups?.find((x) => x.id === g?.group);
+const tableTitle = (t) => { const [owner, name] = t.split('.'); return `${name.replaceAll('_', ' ')}${owner === info.me ? '' : ` (${owner}'s)`}`; };
+const people = (names) => { const o = names.filter((n) => n !== info.me); return o.length > 1 ? `${o.slice(0, -1).join(', ')} and ${o.at(-1)}` : o[0] ?? ''; };
+
+// Something that needs the server, then this device brought up to date with it.
+async function online(fn, args) {
+  const out = await rpc(fn, args).catch((err) => { throw isOffline(err) ? new Error('This needs an internet connection.') : err; });
+  await store.sync();
+  info = { ...store.info, email: info.email };
+  return out;
+}
+
+function renderGroups() {
+  const box = main.querySelector('#groups');
+  if (!box) return;
+  const everyone = store.users().map((u) => u.username);
+  box.innerHTML = (info.groups ?? []).map((g) => {
+    const mine = g.owner === info.me, apps = info.guis.filter((x) => x.group === g.id).length;
+    const others = everyone.filter((n) => !g.members.includes(n)).sort();
+    return `<div class="card" data-group="${esc(g.id)}">
+      <strong>${esc(g.name)}</strong>
+      <span class="muted">${apps} app${apps === 1 ? '' : 's'}${g.personal ? ' · only you' : ` · made by ${mine ? 'you' : esc(g.owner)}`}</span>
+      ${g.personal ? '' : `<ul class="members">${g.members.map((n) => `<li>${esc(n)}${n === info.me ? ' (you)' : ''}${mine && n !== info.me ? `<button data-remove="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button>` : ''}</li>`).join('')}</ul>
+      <div class="row">${mine ? `${others.length ? `<select aria-label="Add someone"><option value="">Add someone…</option>${others.map((n) => `<option>${esc(n)}</option>`).join('')}</select>` : ''}
+        <button data-rename>Rename</button><button data-delete>Delete</button>` : '<button data-leave>Leave</button>'}</div>`}
+    </div>`;
+  }).join('');
+  box.querySelectorAll('[data-group]').forEach((card) => {
+    const g = info.groups.find((x) => x.id === card.dataset.group), group_id = g.id;
+    const on = (sel, event, fn) => card.querySelectorAll(sel).forEach((el) => { el[event] = act(async () => { await fn(el); renderGroups(); }); });
+    const theirs = (n) => { const l = info.guis.filter((x) => x.group === g.id && x.owner === n).map((x) => x.name); return l.length ? `\n\nThese go with ${n === info.me ? 'you' : n}: ${l.join(', ')}.` : ''; };
+    on('select', 'onchange', async (el) => {
+      const username = el.value;
+      if (!username) return;
+      const inside = info.guis.filter((x) => x.group === g.id).map((x) => x.name), tables = info.tables.filter((t) => t.group === g.id).length;
+      if (confirm(`Add ${username} to ${g.name}?\n\nThey'll see everything in it, now and later: ${inside.length ? inside.join(', ') : 'no apps yet'}${tables ? `, and all the data in ${tables} table${tables === 1 ? '' : 's'}` : ''}.`)) await online('add_to_group', { group_id, username });
+    });
+    on('[data-remove]', 'onclick', async (el) => { if (confirm(`Remove ${el.dataset.remove} from ${g.name}?${theirs(el.dataset.remove)}`)) await online('remove_from_group', { group_id, username: el.dataset.remove }); });
+    on('[data-leave]', 'onclick', async () => { if (confirm(`Leave ${g.name}? You'll lose what others share there.${theirs(info.me)}`)) await online('remove_from_group', { group_id, username: info.me }); });
+    on('[data-rename]', 'onclick', async () => { const name = prompt('New name', g.name)?.trim(); if (name && name !== g.name) await online('rename_group', { group_id, name }); });
+    on('[data-delete]', 'onclick', async () => { if (confirm(`Delete ${g.name}?\n\nNothing in it is lost: everything goes back to whoever made it, private to them.`)) await online('delete_group', { group_id }); });
+  });
+}
+
+function toggleSharePanel(e, id) {
+  e.stopPropagation();
+  let panel = document.getElementById('sharepanel');
+  if (!panel) {
+    panel = Object.assign(document.createElement('div'), { id: 'sharepanel', className: 'sync-panel share-panel card', hidden: true });
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Sharing');
+    document.body.append(panel);
+  }
+  const show = panel.hidden;
+  closeSyncPanel();
+  closeFeedbackPanel();
+  panel.hidden = !show;
+  if (show) drawSharePanel(panel, id);
+}
+function drawSharePanel(panel, id) {
+  const g = info.guis.find((x) => x.id === id), group = groupOf(g);
+  if (!group) { panel.hidden = true; return; }
+  const mine = g.owner === info.me;
+  const others = store.users().map((u) => u.username).filter((n) => n !== info.me).sort();
+  panel.innerHTML = `
+    <strong>${group.personal ? 'Only you can see this app' : `Shared with ${esc(group.name)}`}</strong>
+    ${group.personal ? '' : `<span class="muted">${esc(people(group.members) || 'Nobody else is in this group yet')}</span>`}
+    ${mine ? `<label>Move to <select id="moveto"><option value="">Choose a group…</option>${info.groups.filter((x) => x.id !== group.id).map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+      ${info.groups.length < 2 ? '<span class="muted">Make a group in <a href="#/settings">Settings</a> to share it.</span>' : ''}` : `<span class="muted">Only ${esc(g.owner)} can move it.</span>`}
+    ${others.length ? `<label>Give a copy to <select id="copyto"><option value="">Choose someone…</option>${others.map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>
+      <span class="muted">A copy has its own empty data.</span>` : ''}
+    <span class="muted">Uses ${esc([...g.reads.map(tableTitle), ...(g.sites ?? []).map((x) => x.replace(/^\w+:\/\//, ''))].join(', ') || 'no data')}.</span>`;
+  const pick = (sel, fn) => { const el = panel.querySelector(sel); if (el) el.onchange = act(async () => { const v = el.value; el.value = ''; if (v) await fn(v); }); };
+  pick('#moveto', async (to) => {
+    const target = info.groups.find((x) => x.id === to);
+    const inOld = g.reads.filter((t) => info.tables.find((x) => x.table === t)?.group === g.group);
+    const moves = inOld.filter((t) => t.startsWith(`${info.me}.`)), stays = g.reads.filter((t) => !moves.includes(t) && info.tables.find((x) => x.table === t)?.group !== to);
+    const alsoIn = info.guis.filter((x) => x.id !== id && x.group === g.group && x.reads.some((t) => moves.includes(t))).map((x) => x.name);
+    const lost = group.members.filter((n) => !target.members.includes(n));
+    const who = people(target.members);
+    const lines = [who ? `${who} will see this app${moves.length ? ` and everything in: ${moves.map(tableTitle).join(', ')}` : ''}.` : 'Only you will see it.'];
+    if (lost.length) lines.push(`${people(lost) || 'Others'} will lose it.`);
+    if (stays.length) lines.push(`Not moved: ${stays.map(tableTitle).join(', ')}. Only people who already see that data will see it in the app.`);
+    if (alsoIn.length) lines.push(`The same data is used by ${alsoIn.join(', ')}, which stay${alsoIn.length === 1 ? 's' : ''} in ${group.name}.`);
+    if (!confirm(`Move ${g.name} to ${target.name}?\n\n${lines.join('\n\n')}`)) return;
+    await online('move_app', { id, group_id: to, tables: moves });
+    panel.hidden = true;
+    toast(`Moved to ${target.name}`, 2500);
+    render();
+  });
+  pick('#copyto', async (username) => {
+    if (!confirm(`Give ${username} a copy of ${g.name}?\n\nThey get the app with empty data, not yours.`)) return;
+    await online('offer_copy', { id, username });
+    toast(`${username} will see it on their apps page`, 3500);
+  });
+}
+
+// What the open app asks for, above it, until someone answers.
+function drawAsks(id) {
+  document.getElementById('asks')?.remove();
+  const g = info?.guis.find((x) => x.id === id), tables = g?.asks?.tables ?? [], sites = g?.asks?.sites ?? [];
+  if (!tables.length && !sites.length) return;
+  const from = (t) => { const x = groupOf({ group: info.tables.find((y) => y.table === t)?.group }); return x ? ` in ${x.name}` : ''; };
+  const box = Object.assign(document.createElement('div'), { id: 'asks', className: 'card' });
+  box.innerHTML = `<strong>${esc(g.name)} asks to use</strong>
+    <ul>${tables.map((t) => `<li>Your data: ${esc(tableTitle(t))}${esc(from(t))}</li>`).join('')}${sites.map((x) => `<li>The website ${esc(x.replace(/^\w+:\/\//, ''))}</li>`).join('')}</ul>
+    ${sites.length ? '<span class="muted">It could send what it can read to that website.</span>' : ''}
+    <div class="row"><button class="primary" id="allow">Allow</button><button id="refuse">Don't allow</button></div>`;
+  main.prepend(box);
+  const answer = (allow) => act(async () => { await online('approve_app', { id, tables, sites, allow }); render(); });
+  box.querySelector('#allow').onclick = answer(true);
+  box.querySelector('#refuse').onclick = answer(false);
+}
+// A sync brought news while an app is open: it asks for something new, or it's no longer shared.
+function appChanged() {
+  const id = location.hash.split('/')[2];
+  if (!info.guis.some((g) => g.id === id)) {
+    if (main.querySelector('iframe')) { toast('This app is no longer shared with you'); location.hash = '#/'; }
+    return;
+  }
+  drawAsks(id);
+}
+
 // ---------- downloads ----------
 
 // An app lists the files it needs to work fully offline (db.offline). The top bar offers them as one
@@ -1057,14 +1310,14 @@ async function startDownload(d) {
     d.done = d.paths.length - missing.length;
     drawDownload();
     for (let i = 0; i < missing.length && d.run === run; i += 200) {
-      const { data, error } = await files().createSignedUrls(missing.slice(i, i + 200), FILE_LINK_SECONDS);
+      const { data, error } = await signFiles(missing.slice(i, i + 200), d.id);
       if (error) throw error;
-      await parallel(data, 4, async ({ path, signedUrl }) => {
+      await parallel(data, 4, async ({ path, signedUrl, group }) => {
         if (d.run !== run) return;
         if (!signedUrl) throw new Error(`File not found: ${path}`);
         const blob = await fetchFile(signedUrl);
         if (d.run !== run) return;
-        await cache.put(fileKey(path), new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream' } }));
+        await keepFile(path, blob, group);
         if (d.run !== run) return;
         d.done++;
         drawDownload();

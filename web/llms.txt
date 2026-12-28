@@ -13,6 +13,8 @@ Look in this order and use the first one found:
 
 That file contains only the Potluck key (`pk_` followed by 48 hex characters); trim whitespace. Read nothing else from the user's machine for this. Never print or share the key.
 
+If you can't run commands or read files, the person can connect you instead: they add `https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/mcp` as a custom connector (MCP server) in your app and sign in.
+
 If there is no key, stop and ask the user to create one: sign in at https://zoox101.github.io/potluck/, open Settings (the gear at the bottom of the menu), click "New key" under "Agent keys", copy it, and save it with the command the site shows for their OS. Never ask for or use their password.
 
 ## 2. Call the API
@@ -47,7 +49,7 @@ A page (a GUI) is one self-contained HTML document. Its code and its metadata (n
 1. If the page needs its own data, `create_table` under your username (e.g. `{"name": "packing_list", "columns": [{"name": "item", "type": "text", "required": true}]}` creates `<me>.packing_list`).
 2. Write the HTML using `db`.
 3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, and `waiting_for_approval` if the person has to allow something.
-4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, `update_gui_code` with the `id` and the full new `code`; to rename it, change its icon or its visibility, `update_gui_metadata`.
+4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, read the part you need with `get_gui_lines` and change it with `edit_gui_code` (or send the whole new `code` with `update_gui_code`); to rename it, change its icon or its visibility, `update_gui_metadata`.
 
 Every page has a `visibility`: `default` or `starred` (listed first, with a star), which any member of its group can change. To try a page out before others see it, leave it in "Just me".
 
@@ -203,6 +205,8 @@ Edits and deletes of rows, new app code and settings, deleted apps, tables, colu
 | `sync_table` | `table_name`, `ids?` | `{seq, rows}`: every row of the table, or just those ids |
 | `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `visibility?` (default `default`), `group_id?` (default "Just me") | `{id, version, waiting_for_approval?}` |
 | `update_gui_code` | `id`, `code`, `reads?` | `{id, version, waiting_for_approval?}` (the new version) |
+| `get_gui_lines` | `id`, `find?` (a text; shows the lines containing it, with `around?` lines on each side) or `from_line?`, `to_line?` (default the first 200) | `{version, lines, found?, code}`: numbered lines of the latest code |
+| `edit_gui_code` | `id`, `edits`: `[{old, new}]`, `base_version` (the version you read), `reads?` | `{id, version, waiting_for_approval?}`. Each `old` must be in the code exactly once; nothing is saved unless every edit fits |
 | `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `icon`, `color`, `visibility` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
 | `describe_gui` | `id` | the GUI's metadata (no code) |
 | `get_gui` | `id`, `version?` (default latest) | the GUI's metadata with that version's `code` and the version count |

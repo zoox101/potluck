@@ -434,3 +434,7 @@ enabled = true
 # File storage for agents: the function checks the caller's agent key or session itself.
 [functions.files]
 verify_jwt = false
+
+# The connector: it checks the agent's key itself, and answers sign-in requests from anyone.
+[functions.mcp]
+verify_jwt = false

@@ -50,6 +50,19 @@ const arrival = (() => {
   if (login || failed) history.replaceState(null, '', location.pathname + (failed ? '#/view' : location.hash));
   return { login, expired: failed };
 })();
+// An agent asking to be connected (see supabase/functions/mcp) sends the person here as ?connect=1&client_id=...
+// Kept for a while, since signing in may leave the page and come back.
+const CONNECT = 'potluck:connect';
+if (new URLSearchParams(location.search).get('connect')) {
+  localStorage.setItem(CONNECT, JSON.stringify({ at: Date.now(), ...Object.fromEntries(new URLSearchParams(location.search)) }));
+  history.replaceState(null, '', location.pathname + '#/connect');
+}
+function connectRequest() {
+  try { const r = JSON.parse(localStorage.getItem(CONNECT)); if (Date.now() - r.at < 900_000) return r; } catch {}
+  localStorage.removeItem(CONNECT);
+  return null;
+}
+const CONNECTOR = `${SUPABASE_URL}/functions/v1/mcp`;
 const loginRedirect = (email) => `${location.origin}${location.pathname}?login=${encodeURIComponent(email)}`;
 
 // Every request gives up after a while, so a network that looks connected but isn't (a hotspot with
@@ -155,11 +168,13 @@ async function render() {
       arrival.expired = false;
       return renderLogin(arrival.login, 'That sign-in link has expired or was already used. Tap the button for a new one.');
     }
+    if (connectRequest()) return renderLogin('', 'An agent wants to connect to your Potluck. Sign in to decide.');
     return route === 'view' ? renderLogin() : renderStart();
   }
   if (store?.uid !== user.id) openStore(user);
   if (!store.info?.me) return renderSetup(user, turn);
   info = { ...store.info, email: user.email };
+  if (connectRequest()) return renderConnect(connectRequest());
   rememberPlace(user.id);
   if (route === 'gui' && id) return renderGui(id, turn, rest.join('/'));
   if (route === 'settings') return renderSettings();
@@ -458,6 +473,49 @@ function listedApps() {
 const STAR = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>';
 const badge = (g) => (g.visibility === 'starred' ? `<span class="badge star" title="Starred">${STAR}<span class="sr-only">Starred</span></span>` : '');
 
+// Allow or refuse an agent that asked to be connected. It gets an agent key of its own.
+function renderConnect(ask) {
+  history.replaceState(null, '', '#/connect');
+  renderTop('Connect an agent');
+  const done = () => { localStorage.removeItem(CONNECT); history.replaceState(null, '', '#/'); };
+  let name, to;
+  try {
+    if (window.top !== window) throw 0; // never inside another site's page, where the button could be disguised
+    const client = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(ask.client_id.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))));
+    to = new URL(ask.redirect_uri);
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(to.hostname);
+    // An agent on this computer picks a free port each time.
+    const same = (u) => { const r = new URL(u); if (local) r.port = to.port; return r.href === to.href; };
+    if (!(to.protocol === 'https:' || (local && to.protocol === 'http:')) || !client.r.some(same) || ask.response_type !== 'code' || ask.code_challenge_method !== 'S256') throw 0;
+    name = String(client.n);
+  } catch {
+    done();
+    main.innerHTML = '<div class="login"><h2>That didn\'t work</h2><p class="muted">The agent\'s request wasn\'t valid. Start again from the agent.</p><div class="row"><button id="home">All apps</button></div></div>';
+    main.querySelector('#home').onclick = act(render);
+    return;
+  }
+  const local = to.protocol === 'http:', where = local ? 'an app on this computer' : to.hostname;
+  main.innerHTML = `
+    <div class="login" id="connect">
+      <h2>Connect ${esc(name)}?</h2>
+      <p style="margin:0">It will go to <strong>${esc(where)}</strong> and act as <strong>${esc(info.me)}</strong>.</p>
+      <p style="margin:0">It can see and change every app and all the data you can. It can't share anything, add people or connect other agents, and what it changes can be undone.</p>
+      <p class="muted" style="margin:0">Only allow this if you just asked for it in ${esc(where)}. You can disconnect it in Settings.</p>
+      <div class="row"><button class="primary" id="allow">Allow</button><button id="deny">Don't allow</button></div>
+    </div>`;
+  const back = (params) => {
+    for (const [k, v] of Object.entries({ ...params, state: ask.state })) if (v !== undefined) to.searchParams.set(k, v);
+    done();
+    location.assign(to.href);
+  };
+  main.querySelector('#allow').onclick = act(async (e) => {
+    e.currentTarget.disabled = true;
+    const code = await rpc('connect_agent', { name, client_id: ask.client_id, redirect_uri: ask.redirect_uri, challenge: ask.code_challenge });
+    back({ code });
+  });
+  main.querySelector('#deny').onclick = () => back({ error: 'access_denied' });
+}
+
 function renderSettings() {
   renderTop('Settings');
   main.innerHTML = `
@@ -481,6 +539,11 @@ function renderSettings() {
         <div id="changes" class="card"><span class="muted">Loading…</span></div>
       </section>
       <section>
+        <h2>Connect an agent</h2>
+        <p class="muted" style="margin:0">Add this address as a custom connector in Claude or another chat app, then sign in when it asks. It appears below, where you can disconnect it.</p>
+        <div class="card"><div class="row"><code style="word-break:break-all">${esc(CONNECTOR)}</code><button id="copyconnector">Copy</button></div></div>
+      </section>
+      <section>
         <div class="row"><h2 style="margin-right:auto">Agent keys</h2><button id="newkey">New key</button></div>
         <p class="muted" style="margin:0">A key lets your agent change the site as you, following <a href="llms.txt">the agent instructions</a>. Keys can't create other keys.</p>
         <div id="newkeybox"></div>
@@ -488,6 +551,7 @@ function renderSettings() {
       </section>
     </div>`;
   main.querySelector('#out').onclick = act(signOut);
+  main.querySelector('#copyconnector').onclick = act(async (e) => { const b = e.currentTarget; await navigator.clipboard.writeText(CONNECTOR); b.textContent = 'Copied'; });
   renderGroups();
   renderChanges();
   main.querySelector('#newgroup').onclick = act(async () => {

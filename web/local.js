@@ -692,11 +692,14 @@ async function replaceAsync(text, re, fn) {
 // attributes like defer and type), stylesheets as <style> with their fonts and images as data: URLs.
 // Google Fonts' other-alphabet subsets stay remote. `complete` is false when a file couldn't be fetched
 // (it is left as it was).
+// Potluck's own component library (ui/) isn't inlined here: the shell adds the one it came with (app.js, withLibrary).
+export const LIBRARY = /^https:\/\/zoox101\.github\.io\/potluck\/ui\/(\d+\.(?:js|css))$/;
 export async function prepareDoc(code) {
   let complete = true;
   const budget = { left: INLINE_BUDGET };
   const strip = (attrs) => attrs.replace(/\s(integrity|crossorigin)(\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
   let doc = await replaceAsync(code, /<script\b([^>]*?)\ssrc\s*=\s*(["'])(https?:\/\/[^"']+)\2([^>]*)>(\s*)<\/script>/gi, async (all, pre, q, url, post) => {
+    if (LIBRARY.test(url)) return all;
     try {
       const res = await asset(url);
       const src = await dataUrl(new Blob([await res.arrayBuffer()], { type: 'text/javascript' }));
@@ -706,7 +709,7 @@ export async function prepareDoc(code) {
   doc = await replaceAsync(doc, /<link\b[^>]*>/gi, async (tag) => {
     if (!/\srel\s*=\s*["']?stylesheet/i.test(tag)) return tag;
     const url = tag.match(/\shref\s*=\s*(["'])(https?:\/\/[^"']+)\1/i)?.[2];
-    if (!url) return tag;
+    if (!url || LIBRARY.test(url)) return tag;
     const media = tag.match(/\smedia\s*=\s*(["'])([^"']*)\1/i)?.[2];
     try {
       const res = await asset(url);

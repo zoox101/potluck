@@ -29,6 +29,10 @@ test('saving code answers with what to fix, and nothing when it is fine', async 
   assert.match((await say(`localStorage.x = 1`))[0], /browser storage/);
   assert.deepEqual(await say(`try { localStorage.x = 1 } catch {}`), []);
   assert.match((await say(`<style>main { width: 900px }</style>`))[0], /fixed width/);
+  assert.match((await say('const App = () => (\n  <div>Hi</div>)'))[0], /JSX/);
+  assert.match((await say('function A() { return <Card>x</Card> }'))[0], /JSX/);
+  assert.deepEqual(await say('const f = (a, b) => a <b; const r = () => html`<${Card}>x<//>`; const t = () => `<li>x</li>`'), []);
+  await say(`<style>main { width: 900px }</style>`);
   const v = (await a('get_gui', { id: g.id })).version;
   assert.match((await a('edit_gui_code', { id: g.id, base_version: v, edits: [{ old: '900px', new: '800px' }] })).fix[0], /fixed width/);
 });

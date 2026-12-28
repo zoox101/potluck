@@ -47,7 +47,7 @@ Sharing is the person's decision, so agent keys can't do it: moving existing pag
 A page (a GUI) is one self-contained HTML document. Its code and its metadata (name, icon, visibility, ...) are changed separately: `create_gui` makes a page, `update_gui_code` saves new code as a new version, and `update_gui_metadata` changes the rest without a new version. The site renders it in a sandboxed iframe with a `db` object already defined, and that is the page's only way to reach data (no keys or URLs in page code). External scripts, styles, images and APIs work; open links to other websites with `target="_blank"`. Never send the viewer's private data to other services unless the person asked for that.
 
 1. If the page needs its own data, `create_table` under your username (e.g. `{"name": "packing_list", "columns": [{"name": "item", "type": "text", "required": true}]}` creates `<me>.packing_list`).
-2. Write the HTML using `db`. **Start from https://zoox101.github.io/potluck/starter.html**: a small working page that already fits phones, works offline, follows light and dark, and shows everyone's changes live. Change its table, content and look to suit.
+2. Write the HTML using `db`. **Start from https://zoox101.github.io/potluck/starter.html**: a small working page built with Potluck's own components ("The ui library" below) that already fits phones, works offline, follows light and dark, and shows everyone's changes live. Change its table, content and look to suit.
 3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, `waiting_for_approval` if the person has to allow something, and `fix`: problems found in the code. Fix those and save again before you call it done.
 4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, read the part you need with `get_gui_lines` and change it with `edit_gui_code` (or send the whole new `code` with `update_gui_code`); to rename it, change its icon or its visibility, `update_gui_metadata`.
 
@@ -89,6 +89,31 @@ Each row has all its table's columns plus `_by`, its owner's username (you can u
 `db.location` is the viewer's location. The site asks for permission and reads it (pages can't), only while the page is on screen, so it also works offline. `precise: true` uses GPS and more battery: use it briefly (e.g. after a "locate me" tap) and watch without it otherwise. Call `stopWatching()` when the page stops showing the location.
 
 Pages run for whoever opens them, so `db.me()` is the viewer, and writes are attributed to the viewer.
+
+### The ui library
+
+Potluck has its own components, so that apps look and work alike. The starter uses them, and you should too unless the person asks for another look. They come with the site: always there, offline too, and improved for every page at once.
+
+```html
+<link rel="stylesheet" href="https://zoox101.github.io/potluck/ui/1.css">
+<script src="https://zoox101.github.io/potluck/ui/1.js"></script>
+<div id="app"></div>
+<script>
+const { html, mount, useState, Button, Card, CardContent, Icon } = ui;
+function App() {
+  const [n, setN] = useState(0);
+  return html`<${Card}><${CardContent}>${n} <${Button} onClick=${() => setN(n + 1)}><${Icon} name="plus" /> Add<//><//><//>`;
+}
+mount(App);
+</script>
+```
+
+- It is Preact, which works like React, written with **HTM instead of JSX**, because nothing compiles a page: `` html`...` `` around markup, `${...}` for values and components, `...${props}` to spread, `<//>` to close a component, and every tag closed (`<br />`). JSX opens as a blank page. Don't load React or a compiler.
+- **Hooks**: `useState`, `useEffect`, `useMemo`, `useRef`, `useCallback`, `useReducer`, `useContext` and the rest, and `useLive({ items: 'will.items' })`, which is `db.live` as a hook: `null` until the first answer (draw nothing then), and new rows after every change.
+- **Components**: `Button` (`variant`: default, outline, ghost; `size`: default, sm, icon), `Card` with `CardHeader`, `CardTitle`, `CardDescription`, `CardContent`, `Badge` (`variant`: default, secondary, outline, destructive), `Input`, `Textarea`, and `Icon` (`name`, `size`, `spin`). They take the usual attributes and a `class`.
+- **Icons** in the library: `activity`, `alarm-clock`, `app-window`, `arrow-down`, `arrow-down-right`, `arrow-left`, `arrow-left-right`, `arrow-right`, `arrow-up`, `arrow-up-down`, `arrow-up-right`, `audio-lines`, `backpack`, `badge-dollar-sign`, `banknote`, `bell`, `bell-off`, `bell-ring`, `bold`, `book-open`, `bookmark`, `bot`, `box`, `building-2`, `calendar-check`, `calendar-clock`, `calendar-days`, `calendar-plus`, `camera`, `camera-off`, `chart-column`, `chart-no-axes-combined`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `chevrons-up-down`, `circle`, `circle-alert`, `circle-check`, `circle-dot`, `circle-minus`, `circle-question-mark`, `circle-x`, `clipboard-check`, `clipboard-list`, `clock`, `clock-3`, `cloud-upload`, `code`, `coins`, `copy`, `credit-card`, `database`, `delete`, `dices`, `disc-3`, `download`, `drama`, `droplets`, `dumbbell`, `ear`, `ellipsis`, `external-link`, `eye`, `eye-off`, `file`, `file-code`, `file-pen`, `file-text`, `flag`, `flame`, `flask-conical`, `folder`, `folder-kanban`, `folder-open`, `footprints`, `funnel`, `gamepad-2`, `git-branch`, `git-commit-vertical`, `grid-2x2`, `grip-vertical`, `hammer`, `hard-drive`, `heading-2`, `headphones`, `heart`, `heart-pulse`, `history`, `hourglass`, `house`, `inbox`, `info`, `italic`, `key-round`, `keyboard`, `lamp`, `landmark`, `layers`, `layout-dashboard`, `layout-grid`, `library`, `lightbulb`, `link-2`, `list`, `list-minus`, `list-plus`, `list-todo`, `loader-circle`, `lock`, `log-in`, `mail`, `map`, `map-pin`, `menu`, `message-square`, `message-square-plus`, `messages-square`, `mic`, `minus`, `monitor-play`, `moon`, `mountain`, `mouse-pointer-2`, `mouse-pointer-click`, `music`, `newspaper`, `notebook-pen`, `panels-top-left`, `paperclip`, `party-popper`, `pause`, `pencil`, `piggy-bank`, `pill`, `pin`, `pin-off`, `play`, `plus`, `power`, `puzzle`, `radar`, `radio`, `receipt-text`, `redo-2`, `refresh-cw`, `repeat`, `rotate-ccw`, `rotate-cw`, `save`, `scroll-text`, `search`, `send`, `server-off`, `settings`, `settings-2`, `shield`, `shield-alert`, `shield-check`, `shield-question-mark`, `shopping-bag`, `shuffle`, `skip-back`, `skip-forward`, `sliders-horizontal`, `smartphone`, `snowflake`, `space`, `sparkles`, `sprout`, `square`, `square-check-big`, `star`, `sun`, `sun-moon`, `sunrise`, `switch-camera`, `swords`, `tag`, `target`, `telescope`, `tent-tree`, `terminal`, `thermometer`, `thumbs-down`, `thumbs-up`, `timer`, `trash-2`, `trending-up`, `triangle-alert`, `trophy`, `tv`, `undo-2`, `unplug`, `upload`, `user-round`, `users`, `utensils-crossed`, `video`, `volume-1`, `volume-2`, `volume-x`, `wallet-cards`, `wand-sparkles`, `wifi-off`, `wrench`, `x`.
+- **Your own styles** are plain CSS in a `<style>` with class names of your own. There is no Tailwind: classes like `flex gap-2` do nothing. Use the library's colors, which follow light and dark: `--background`, `--foreground`, `--card`, `--primary`, `--primary-foreground`, `--muted`, `--muted-foreground`, `--accent`, `--destructive`, `--border`, `--ring`, and `--blue`, `--green`, `--teal`, `--purple`, `--orange`, `--amber`, `--red`, `--slate`; and `--radius` for corners.
+- When you move an app here from somewhere else, keep its design and every feature. Ask the person before you leave out or change anything.
 
 ### Pages are used on phones
 

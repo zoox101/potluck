@@ -3,72 +3,67 @@
 <head>
 <meta charset="utf-8">
 <title>Starter</title>
-<!-- A Potluck app to start from: a list people add to, tick off and delete from. It fits a phone, works offline
-     and shows everyone's changes as they happen. Change it to what you need, and keep:
-     - one db.live for everything the first screen shows, drawn in one go
-     - the colors as variables (they follow light and dark), and buttons and fields at least 44px high
-     - text from data set with textContent, never put into innerHTML
+<!-- A Potluck app to start from: a list people add to, tick off and delete from. It fits a phone, works offline, follows
+     light and dark, and shows everyone's changes as they happen. Change it to what you need, and keep:
+     - the ui library: its components, and its colors as variables (--primary, --muted-foreground, --border...)
+     - one useLive for everything the first screen shows, and nothing drawn until it has answered
+     - html`...` (it isn't JSX): values and components in ${}, components closed with <//>, every tag closed
+     - plain CSS below for what the library doesn't have; there is no Tailwind
      Replace ME.items with your table: create_table items, with columns text (text, required) and done (boolean). -->
+<link rel="stylesheet" href="https://zoox101.github.io/potluck/ui/1.css">
+<script src="https://zoox101.github.io/potluck/ui/1.js"></script>
 <style>
-  :root { color-scheme: light dark; --bg: #f7f7f5; --panel: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc; --accent: #2f6fd6; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #9a9a93; --line: #34332f; --accent: #6a9df0; } }
-  * { box-sizing: border-box; }
-  body { margin: 0 auto; max-width: 640px; padding: 16px 16px 96px; font: 16px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); overflow-wrap: anywhere; }
-  html { background: var(--bg); }
-  h1 { font-size: 24px; margin: 0 0 12px; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  li { display: flex; align-items: center; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; padding-right: 4px; }
-  label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px; }
-  label input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
-  .done { color: var(--muted); text-decoration: line-through; }
-  button, input[type=text] { font: inherit; min-height: 44px; border-radius: 10px; }
-  button { border: 0; background: none; color: var(--muted); min-width: 44px; cursor: pointer; }
+  main { max-width: 640px; margin: 0 auto; padding: 1rem 1rem 6rem; }
+  h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 0.75rem; }
+  li { display: flex; align-items: center; margin-bottom: 0.5rem; }
+  label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.75rem; min-height: 48px; padding: 0.5rem 0.75rem; }
+  .done { color: var(--muted-foreground); text-decoration: line-through; }
+  .note { color: var(--muted-foreground); }
+  .error { color: var(--destructive); }
   /* Within reach of a thumb, and clear of the bar at the bottom of the screen. */
-  form { position: fixed; inset: auto 0 0; display: flex; gap: 8px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); max-width: 640px; margin: auto; background: var(--bg); }
-  form input { flex: 1; min-width: 0; padding: 0 12px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
-  form button { padding: 0 18px; background: var(--accent); color: #fff; }
-  #empty, #error { color: var(--muted); }
+  form { position: fixed; inset: auto 0 0; display: flex; gap: 0.5rem; max-width: 640px; margin: 0 auto; padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom)); background: var(--background); }
 </style>
 </head>
 <body>
-<h1>Items</h1>
-<ul id="list"></ul>
-<p id="empty" hidden>Nothing here yet. Add the first one below.</p>
-<p id="error" role="alert"></p>
-<form id="add"><input type="text" name="text" placeholder="Add an item" aria-label="Add an item" autocomplete="off" required><button>Add</button></form>
+<div id="app"></div>
 <script>
+const { html, mount, useState, useLive, Button, Icon, Input } = ui;
 const TABLE = 'ME.items';
-const $ = (id) => document.getElementById(id);
-const save = (promise) => promise.then(() => { $('error').textContent = ''; }, (err) => { $('error').textContent = err.message; });
 
-function row(item) {
-  const li = document.createElement('li'), label = document.createElement('label'), box = document.createElement('input'), text = document.createElement('span'), remove = document.createElement('button');
-  box.type = 'checkbox';
-  box.checked = !!item.done;
-  box.onchange = () => save(db.update(TABLE, item.id, { done: box.checked }));
-  text.textContent = item.text;
-  text.className = item.done ? 'done' : '';
-  remove.textContent = '✕';
-  remove.setAttribute('aria-label', `Delete ${item.text}`);
-  remove.onclick = () => save(db.remove(TABLE, item.id));
-  label.append(box, text);
-  li.append(label, remove);
-  return li;
+function App() {
+  const live = useLive({ items: [TABLE, { sort: ['done', 'id'] }] }); // redraws after every change, here or on anyone else's device
+  const [error, setError] = useState('');
+  const save = (promise) => promise.then(() => setError(''), (err) => setError(err.message));
+  const add = (e) => {
+    e.preventDefault();
+    const text = e.target.text.value.trim();
+    if (!text) return;
+    e.target.reset();
+    save(db.insert(TABLE, { text, done: false }));
+  };
+  if (!live) return null;
+  return html`
+    <main>
+      <h1>Items</h1>
+      ${error && html`<p class="error" role="alert">${error}</p>`}
+      ${live.items.length === 0 && html`<p class="note">Nothing here yet. Add the first one below.</p>`}
+      <ul>
+        ${live.items.map((item) => html`
+          <li key=${item.id} class="ui-card">
+            <label>
+              <input type="checkbox" checked=${!!item.done} onChange=${(e) => save(db.update(TABLE, item.id, { done: e.target.checked }))} />
+              <span class=${item.done ? 'done' : ''}>${item.text}</span>
+            </label>
+            <${Button} variant="ghost" size="icon" aria-label=${`Delete ${item.text}`} onClick=${() => save(db.remove(TABLE, item.id))}><${Icon} name="x" size=${18} /><//>
+          </li>`)}
+      </ul>
+      <form onSubmit=${add}>
+        <${Input} type="text" name="text" placeholder="Add an item" aria-label="Add an item" autocomplete="off" required />
+        <${Button} type="submit">Add<//>
+      </form>
+    </main>`;
 }
-
-// Runs now and after every change, here or on anyone else's device, so nothing else has to redraw.
-db.live({ items: [TABLE, { sort: ['done', 'id'] }] }, ({ items }) => {
-  $('list').replaceChildren(...items.map(row));
-  $('empty').hidden = items.length > 0;
-});
-
-$('add').onsubmit = (e) => {
-  e.preventDefault();
-  const text = e.target.text.value.trim();
-  if (!text) return;
-  e.target.reset();
-  save(db.insert(TABLE, { text, done: false }));
-};
+mount(App);
 </script>
 </body>
 </html>

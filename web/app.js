@@ -1,7 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=dev';
 import { SDK, ALLOWED } from './sdk.js?v=dev';
-import { Store, isOffline, offlineError, fetchWithTimeout } from './local.js?v=dev';
+import { Store, isOffline, offlineError, fetchWithTimeout, LIBRARY } from './local.js?v=dev';
 
 // The service worker keeps the shell's files so the site opens with no connection (see sw.js). A new version
 // downloads in the background and takes over at once, but this page keeps running what it started with: the next
@@ -675,7 +675,9 @@ async function renderGui(id, turn, path) {
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
   cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
-  frame.srcdoc = withSdk(gui.doc, path);
+  const doc = await withLibrary(gui.doc);
+  if (turn !== renders) return;
+  frame.srcdoc = withSdk(doc, path);
   drawAsks(id);
 }
 
@@ -723,6 +725,17 @@ function drawShellVersion() {
   if (newShell) setVersionState('update', 'A new version of Potluck is ready: tap to update', () => location.reload());
   else if (shellReg?.installing) setVersionState('pending', 'A new version of Potluck is downloading');
   else setVersionState(checked());
+}
+
+// Potluck's component library (ui/) comes with the shell, so apps that load it get the newest, at once and offline.
+const LIBRARY_FILES = { '1.js': 'ui/1.js?v=dev', '1.css': 'ui/1.css?v=dev' };
+const library = Object.fromEntries(Object.entries(LIBRARY_FILES).map(([name, url]) => [name, fetch(url).then((r) => (r.ok ? r.text() : null)).catch(() => null)]));
+async function withLibrary(doc) {
+  const texts = Object.fromEntries(await Promise.all(Object.entries(library).map(async ([name, text]) => [name, await text])));
+  const file = (url) => texts[url?.match(LIBRARY)?.[1]];
+  return doc
+    .replace(/<script\b[^>]*?\ssrc\s*=\s*["'](https:[^"']+)["'][^>]*>\s*<\/script>/gi, (tag, url) => (file(url) ? `<script>${file(url).replace(/<(?=\/script|script|!--)/gi, '\\x3c')}</script>` : tag))
+    .replace(/<link\b[^>]*?\shref\s*=\s*["'](https:[^"']+)["'][^>]*>/gi, (tag, url) => (file(url) ? `<style>${file(url)}</style>` : tag));
 }
 
 // Put the SDK first in <head> so GUI scripts can use `db` right away.

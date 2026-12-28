@@ -1,5 +1,5 @@
 // A stand-in for pg.Pool backed by PGlite (Postgres inside Node), so the local tests run on a computer
-// without a Postgres server: POTLUCK_PGLITE=1 npm run test:local (needs `npm install --no-save @electric-sql/pglite`).
+// without a Postgres server: POTLUCK_PGLITE=1 npm run test:local.
 // PGlite has a single connection, so callers take turns.
 export async function pglitePool() {
   const { PGlite } = await import('@electric-sql/pglite');

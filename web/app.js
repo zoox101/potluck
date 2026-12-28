@@ -662,6 +662,7 @@ async function renderGui(id, turn, path) {
   main.innerHTML = '';
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation');
+  frame.allow = 'clipboard-write *'; // the page has no origin of its own to name
   frame.title = meta.name;
   frame.className = 'opening';
   main.append(frame);

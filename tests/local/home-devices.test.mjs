@@ -10,10 +10,16 @@ const home = mkdtempSync(join(tmpdir(), 'home-')), put = (path, text) => writeFi
 mkdirSync(join(home, '.config/potluck'), { recursive: true }); mkdirSync(join(home, 'goe')); mkdirSync(join(home, 'bin'));
 process.env.HOME = home;
 const ecobee = { state: 'heat', attributes: { friendly_name: 'Hall', min_temp: 44.6, max_temp: 95, target_temp_step: 0.5, current_temperature: 70, temperature: 68, hvac_modes: ['heat', 'heat_cool', 'off'], preset_modes: ['home', 'away_indefinitely'] } };
-const asked = [];
+const asked = [], told = [];
 const ha = createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; }).on('end', () => {
+    if (req.url.startsWith('/api/ontology/')) { // Full Auto
+      const { name, input } = JSON.parse(body);
+      if (req.url.endsWith('/action')) told.push([name, input]);
+      if (input.id === 'gone') { res.statusCode = 400; return res.end('{"error":"No such harvest"}'); }
+      return res.end(JSON.stringify({ result: name.endsWith('getPlants') ? { pods: [{ rail: 1, level: 1, plant: 'Dill' }] } : name.endsWith('getHarvests') ? { events: [{ id: 'a', podId: 'R1-L1', plant: 'Dill', estimatedOn: '2026-08-01', confidence: 1, source: 'manual', status: 'confirmed', beforeFrame: 'x' }] } : { lastWaterChange: '2026-12-26' } }));
+    }
     if (req.headers.authorization !== 'Bearer secret') { res.statusCode = 401; return res.end('{}'); }
     if (req.method === 'POST') asked.push([req.url, JSON.parse(body)]);
     res.end(JSON.stringify(ecobee));
@@ -23,7 +29,8 @@ await new Promise((ok) => ha.listen(0, '127.0.0.1', ok));
 after(() => ha.close());
 put('token', 'secret\n');
 put('.config/potluck/thermostat.json', JSON.stringify({ url: `http://127.0.0.1:${ha.address().port}`, entity: 'climate.hall', tokenFile: join(home, 'token') }));
-put('.config/potluck/garden.json', JSON.stringify({ host: 'me@tower', key: '/k', zone: 'America/Los_Angeles' }));
+put('.config/potluck/garden.json', JSON.stringify({ host: 'me@tower', key: '/k', zone: 'America/Los_Angeles', fullAuto: `http://127.0.0.1:${ha.address().port}`, photos: join(home, 'photos') }));
+mkdirSync(join(home, 'photos')); for (const n of ['2026-07-30-upper', '2026-08-01-first-upper', '2026-08-01-last-lower', 'recent-upper-01']) put(`photos/${n}.jpg`, n);
 put('bin/ssh', `#!/bin/bash\ncd "${home}"; exec bash -c "\${@: -1}"\n`); chmodSync(join(home, 'bin/ssh'), 0o755);
 process.env.PATH = `${join(home, 'bin')}:${process.env.PATH}`;
 put('goe/gardyn.log', '2026-08-01 12:00:00,028 - __main__ - INFO - Publishing Water Level: 9.69cm\n2026-08-01 12:00:01,000 - __main__ - INFO - Publishing Humidity: 50\n');
@@ -68,4 +75,18 @@ test('the garden reads its past once, then only what is new', async () => {
   await assert.rejects(garden.actions.light.run({ percent: 101 }), /0 to 100/);
   await assert.rejects(garden.actions.camera.run({ camera: '../etc' }), /upper or lower/);
   assert.ok(!existsSync(join(home, 'goe/schedule.json')));
+});
+
+test('what Full Auto keeps: plants, harvests, water changes and photos', async () => {
+  const a = garden.actions, all = { pods: [{ rail: 1, level: 1, plant: 'Dill' }], harvests: [{ id: 'a', podId: 'R1-L1', plant: 'Dill', estimatedOn: '2026-08-01', confidence: 1, source: 'manual', status: 'confirmed' }] };
+  assert.deepEqual(await a.plants.run(), all);
+  assert.deepEqual(await a.set_plant.run({ rail: 1, level: 1, plant: 'Dill' }), all);
+  await a.add_harvest.run({ pod: 'R1-L1', day: '2026-08-01' });
+  await assert.rejects(a.remove_harvest.run({ id: 'gone' }), /No such harvest/);
+  assert.deepEqual([await a.last_water_change.run(), await a.water_changed.run()], [{ day: '2026-12-26' }, { day: '2026-12-26' }]);
+  assert.deepEqual(told.map(([n, i]) => [n.split('/')[1], i]), [['updatePlant', { rail: 1, level: 1, plant: 'Dill', lastHarvested: null, note: '' }], ['addHarvest', { podId: 'R1-L1', estimatedOn: '2026-08-01' }], ['removeHarvest', { id: 'gone' }], ['recordWaterChange', {}]]);
+  assert.deepEqual(a.archive.run(), { upper: ['2026-07-30-midday', '2026-08-01-first'], lower: ['2026-08-01-last'] });
+  assert.deepEqual(a.photos.run({ camera: 'upper', names: ['2026-07-30-midday', '2026-08-02-first'] }), { jpegs: { '2026-07-30-midday': Buffer.from('2026-07-30-upper').toString('base64') } });
+  assert.throws(() => a.photos.run({ camera: 'upper', names: ['../../token'] }), /names/);
+  assert.throws(() => a.photos.run({ camera: '..', names: [] }), /upper or lower/);
 });

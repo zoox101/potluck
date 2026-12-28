@@ -89,6 +89,9 @@ export const SDK = `<script>
     path: '', // what followed the id in the link that opened this app, e.g. 'Taipei' (set by the shell)
     setPath: (path) => parent.postMessage({ type: 'path', path: String(path ?? '') }, '*'),
     back: () => parent.postMessage({ type: 'back' }, '*'),
+    // Go on to an address outside Potluck as soon as this app is opened. Works once, and only when a tap opened the
+    // app, so always draw a link to the same address too.
+    leave: (url) => parent.postMessage({ type: 'leave', url: String(url) }, '*'),
     // Rows of a table from this device, at once: db.rows('will.places', {where: {city: 'Taipei'}, sort: '-id', limit: 20}).
     // {latest: 'key'} keeps the newest row per value, {startsWith: {key: 'vote:'}} those that start so, {columns: ['name']} only
     // those columns (and id). Every row has its owner's username as _by.

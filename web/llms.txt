@@ -139,6 +139,7 @@ A plain link opens another page, and swiping back returns. Add a path to point a
 - `db.path` is the path this page was opened with, decoded (`''` if none). Read it once at the start.
 - `db.setPath('day-3')` updates the page's own address without reloading it, so coming back to the page (or copying its link) reopens the same place.
 - `db.back()` returns to the page that linked here, or to the apps list.
+- `db.leave(url)` goes on to an address outside Potluck (or another phone app's, such as `comgooglemapsurl://`) as soon as the page opens, for a page that is only a shortcut. It works once, and only when a tap opened the page, so also draw a link to it with `target="_top"`.
 
 ### Pages work offline
 

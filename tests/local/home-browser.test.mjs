@@ -151,3 +151,20 @@ test('icons wear the color of their group, which its maker can change', async ()
   await page.goto(`${servers.webUrl}/#/`); await cell(page, 'Shared one').waitFor();
   assert.equal(await ring('Shared one'), '#d63f7a');
 });
+
+test('a shortcut app goes straight on when tapped, but not on coming back or reloading', async () => {
+  const p = await open({ viewport: { width: 390, height: 800 } });
+  const away = 'https://example.com/away';
+  await p.route('https://example.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<h1>Away</h1>' }));
+  const { id } = await as(alex)('create_gui', { name: 'Shortcut', code: `<!doctype html><head></head><a target="_top" href="${away}">Go</a><script>db.leave('javascript:document.title="bad"'); db.leave('${away}');</script>` });
+  await p.reload(); await p.waitForSelector('.home-app');
+  const on = async () => { await p.frameLocator('iframe').getByText('Go').waitFor(); await p.waitForTimeout(600); return p.url(); };
+  await p.goto(`${servers.webUrl}#/gui/${id}`); await p.reload();
+  assert.match(await on(), new RegExp(id), 'opened without a tap: stays');
+  await p.frameLocator('iframe').getByText('Go').click(); await p.waitForURL(away);
+  await p.goto(servers.webUrl); await p.locator(`.home-app a[href$="${id}"], a.home-app[href$="${id}"]`).first().click();
+  await p.waitForURL(away);
+  await p.goBack();
+  assert.match(await on(), new RegExp(id), 'coming back stays');
+  await p.context().close();
+});

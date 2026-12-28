@@ -666,6 +666,7 @@ async function renderKeys() {
 const REVEAL = 250;
 async function renderGui(id, turn, path) {
   const opened = performance.now();
+  let tapped = !!navigator.userActivation?.isActive; // not a reload, or coming back
   let listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
   store.warm(id);
@@ -705,6 +706,11 @@ async function renderGui(id, turn, path) {
   let ms = null;
   const unbridge = bridge(frame, id, {
     drawn() { if (ms === null) ms = Math.round(performance.now() - opened); reveal(); },
+    leave(url) {
+      if (!tapped || !/^(?!javascript|data|blob|file)[a-z][a-z0-9+.-]*:/i.test(url)) return;
+      tapped = false;
+      location.href = url;
+    },
     seen(report) { reportApp(id, gui.version, { ...report, ms: kept && !document.hidden ? ms : null }); },
   });
   const unwatch = watchAppVersion(id, gui.version);
@@ -843,6 +849,7 @@ function bridge(frame, id, on = {}) {
       history.replaceState(history.state, '', `${location.hash.split('/').slice(0, 3).join('/')}${m.path ? `/${encodeURIComponent(m.path)}` : ''}`);
       rememberPlace(s.uid);
     }
+    if (m.type === 'leave') on.leave?.(String(m.url));
     if (m.type === 'drawn') on.drawn?.();
     if (m.type === 'seen') on.seen?.(m.report ?? {});
     if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');

@@ -3,3 +3,5 @@ If you were asked to add or change a page, app or data on the Potluck site (http
 This repo is only the site's shell and database schema. Work on it only when explicitly asked to change Potluck itself (the shell, the schema or the scripts).
 
 Before changing Potluck itself, read [CONSTITUTION.md](CONSTITUTION.md). It overrides the README and everything else in this repo. Never change its wording; only humans do.
+
+Publish finished Potluck updates without asking: Will approved this. Run the local tests first, and back up the live database before any migration. Still ask before an update that would permanently delete people's data or show it to more people.

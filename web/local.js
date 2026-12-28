@@ -100,6 +100,7 @@ export class Store {
     this.infoListeners = new Set();
     this.infoKey = `potluck:describe:${uid}`;
     this.usersKey = `potluck:users:${uid}`;
+    this.homeKey = `potluck:home:${uid}`; // a home screen not sent yet
     try { this.info = JSON.parse(localStorage.getItem(this.infoKey)); } catch { this.info = null; }
     this.#loadUsers();
     this.status = { state: 'idle', pending: 0, lastSync: Number(localStorage.getItem(`potluck:lastSync:${uid}`)) || null, problems: [] };
@@ -110,6 +111,21 @@ export class Store {
     };
     this.started = this.#start();
     this.#forgetOldCopy();
+  }
+
+  // The person's home screen: a change shows here at once and is sent when there's a connection.
+  get home() {
+    try { return JSON.parse(localStorage.getItem(this.homeKey)) ?? this.info?.home_screen ?? null; } catch { return this.info?.home_screen ?? null; }
+  }
+  saveHome(home) { localStorage.setItem(this.homeKey, JSON.stringify(home)); this.syncSoon(); }
+  async #sendHome() {
+    const waiting = localStorage.getItem(this.homeKey);
+    if (!waiting) return;
+    try { this.info.home_screen = await this.rpc('arrange_home', { home: JSON.parse(waiting) }); } catch (err) {
+      if (isOffline(err)) throw err;
+      console.warn('[potluck] home screen not kept', err);
+    }
+    if (localStorage.getItem(this.homeKey) === waiting) localStorage.removeItem(this.homeKey); else this.syncSoon();
   }
 
   // Has every table been downloaded to this device once, and is anything waiting to be sent?
@@ -435,6 +451,7 @@ export class Store {
       this.#setStatus({ state: 'syncing' });
       try {
         await this.#push();
+        await this.#sendHome();
         await this.#reconcile();
         await this.#pull();
         await this.#push(); // anything written meanwhile

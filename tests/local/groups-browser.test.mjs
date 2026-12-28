@@ -16,7 +16,7 @@ async function open(user) {
   await page.goto(servers.webUrl);
   await page.evaluate((s) => localStorage.setItem('sb-127-auth-token', JSON.stringify(s)), makeSession(user, 30 * 24 * 3600));
   await page.reload();
-  await page.waitForSelector('h1');
+  await page.waitForSelector('#menu');
   return page;
 }
 const frame = (page) => page.frames().find((f) => f !== page.mainFrame());
@@ -29,7 +29,7 @@ const sync = async (page) => {
   await page.keyboard.press('Escape');
 };
 const shot = (page, name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
-const names = (page) => page.locator('.app-card strong').allTextContents();
+const names = (page) => page.locator('.home-app .label').allTextContents();
 
 before(async () => {
   db = await buildDatabase('potluck_groups_e2e');
@@ -139,7 +139,7 @@ test('settings: make a group, add and remove people; removing takes the data off
   assert.deepEqual(await stored(b), []);
   assert.deepEqual(await b.evaluate(async (uid) => (await (await caches.open(`potluck-files2-${uid}`)).keys()).map((r) => r.url.split('/').pop()), sam.id), ['own.txt'].concat([]));
   await b.goto(`${servers.webUrl}/#/`);
-  await b.waitForSelector('h1');
+  await b.waitForSelector('#menu');
   assert.deepEqual(await names(b), ['Own']);
 });
 
@@ -166,7 +166,7 @@ test('undo: a deleted table and app, and a replaced and a deleted file, come bac
   await as(alex)('insert_row', { table_name: 'alex.undoable', data: { name: 'kept' } });
   const { id } = await as(alex)('create_gui', { name: 'Undoable', code, reads: ['alex.undoable'] });
   await a.goto(`${servers.webUrl}/#/`);
-  await a.waitForSelector('h1');
+  await a.waitForSelector('#menu');
   await sync(a);
   await show(a, id);
   await frame(a).waitForSelector('#l li');
@@ -178,7 +178,7 @@ test('undo: a deleted table and app, and a replaced and a deleted file, come bac
   await as(alex)('delete_gui', { id });
   await as(alex)('drop_table', { table_name: 'alex.undoable', force: true });
   await a.goto(`${servers.webUrl}/#/`);
-  await a.waitForSelector('h1');
+  await a.waitForSelector('#menu');
   await sync(a);
   assert.ok(!(await names(a)).includes('Undoable'));
 

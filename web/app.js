@@ -1,6 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=dev';
 import { SDK, ALLOWED } from './sdk.js?v=dev';
+import { PAGE, layoutOf, mountHome } from './home.js?v=dev';
 import { Store, isOffline, offlineError, fetchWithTimeout, LIBRARY } from './local.js?v=dev';
 
 // The service worker keeps the shell's files so the site opens with no connection (see sw.js). A new version
@@ -9,7 +10,7 @@ import { Store, isOffline, offlineError, fetchWithTimeout, LIBRARY } from './loc
 let newShell = false;
 if ('serviceWorker' in navigator) {
   const hadWorker = !!navigator.serviceWorker.controller;
-  // First visit: libraries loaded from the CDN before the worker took over are fetched again through it, to keep them for offline use.
+  // Libraries loaded from the CDN before the worker took over (a first visit, or a second right after it) are fetched again through it, to keep them for offline use.
   // Scripts' own imports are followed, since not every module import is listed as a resource.
   const seen = new Set();
   const fetched = new Set();
@@ -24,15 +25,15 @@ if ('serviceWorker' in navigator) {
       }
     } catch {}
   };
-  const keep = (urls) => {
-    if (hadWorker) return;
-    for (const url of urls) if (url.startsWith('https://cdn.jsdelivr.net/npm/')) seen.add(url);
+  const keep = (entries) => {
+    for (const { name, workerStart } of entries) if (!workerStart && name.startsWith('https://cdn.jsdelivr.net/npm/')) seen.add(name);
     if (navigator.serviceWorker.controller) for (const url of seen) fetchToKeep(url);
   };
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (hadWorker) { newShell = true; return drawShellVersion(); }
-    keep(performance.getEntriesByType('resource').map((e) => e.name));
+    keep(performance.getEntriesByType('resource'));
   });
+  if (hadWorker) keep(performance.getEntriesByType('resource'));
   navigator.serviceWorker.register('sw.js').then((r) => {
     shellReg = r;
     const takeOver = () => { if (hadWorker) r.waiting?.postMessage('activate'); drawShellVersion(); };
@@ -317,14 +318,15 @@ function openDrawer() {
   const nav = drawer.querySelector('nav');
   let hl = 0;
   const draw = () => {
-    const q = input.value.trim().toLowerCase();
-    const apps = listedApps().filter((g) => !q || `${g.name} ${g.description} ${g.owner}`.toLowerCase().includes(q));
+    const q = input.value.trim().toLowerCase(), { removed } = layoutOf(store.home, info.guis);
+    const apps = byName().filter((g) => !q || `${g.name} ${g.description} ${g.owner}`.toLowerCase().includes(q));
     hl = Math.min(hl, Math.max(apps.length - 1, 0));
     nav.innerHTML = `
-      ${q ? '' : `<a href="#/" class="nav-item ${current === 'home' ? 'active' : ''}">${icon('layout-grid')}<span class="name">All apps</span></a>`}
-      <div class="nav-label">Apps</div>
+      ${q ? '' : `<a href="#/" class="nav-item ${current === 'home' ? 'active' : ''}">${icon('layout-grid')}<span class="name">Home</span></a>`}
+      <div class="nav-label">All apps</div>
       ${apps.map((g, i) => `
-        <a href="#/gui/${g.id}" class="nav-item app ${g.id === current ? 'active' : ''} ${q && i === hl ? 'hl' : ''}">${tile(g)}<span class="name">${esc(g.name)}</span>${badge(g)}</a>`).join('')
+        <div class="nav-row"><a href="#/gui/${g.id}" class="nav-item app ${g.id === current ? 'active' : ''} ${q && i === hl ? 'hl' : ''}">${tile(g)}<span class="name">${esc(g.name)}${g.description ? `<small>${esc(g.description)}</small>` : ''}</span></a>
+          ${removed.includes(g.id) ? `<button class="icon-button" data-add="${g.id}" aria-label="Add ${esc(g.name)} to Home Screen" title="Add to Home Screen">${icon('plus')}</button>` : ''}</div>`).join('')
         || `<p class="nav-empty">${q ? 'No apps match that search.' : 'No apps yet.'}</p>`}`;
     hydrateTiles(nav);
     nav.querySelector('.hl')?.scrollIntoView({ block: 'nearest' });
@@ -340,7 +342,11 @@ function openDrawer() {
     }
   };
   // Links close the drawer; following the current page's link re-renders nothing, so close explicitly.
-  drawer.onclick = (e) => { if (e.target.closest('a, .scrim, #close')) closeDrawer(); };
+  drawer.onclick = (e) => {
+    const add = e.target.closest('[data-add]')?.dataset.add;
+    if (add) { backOnHome(add); draw(); if (current === 'home') renderDashboard(); toast('Added to your home screen', 2000); }
+    if (e.target.closest('a, .scrim, #close')) closeDrawer();
+  };
   draw();
   drawer.hidden = false;
   document.body.style.overflow = 'hidden';
@@ -458,20 +464,15 @@ function renderJoinProblem(err) {
 // ---------- signed-in pages ----------
 
 function renderDashboard() {
+  home?.destroy();
+  cleanup = () => { home?.destroy(); home = null; };
   renderTop('Potluck', null, BUILD, `Potluck version ${BUILD} (${COMMIT}) is running on this device`);
   drawShellVersion();
   main.innerHTML = `
     ${(info.offers ?? []).map((o) => `<div class="card offer" data-offer="${esc(o.id)}"><span><strong>${esc(o.from)}</strong> gave you a copy of <strong>${esc(o.app)}</strong>, with its own empty data.</span>
       <div class="row"><button class="primary" data-take>Add it</button><button data-drop>No thanks</button></div></div>`).join('')}
-    <h1>Apps</h1>
-    <div class="apps">${listedApps().map((g) => `
-      <a class="app-card" href="#/gui/${g.id}">
-        <span class="card-top">${tile(g, 'lg')}<span class="marks" data-app="${g.id}">${badge(g)}</span></span>
-        <strong>${esc(g.name)}</strong>
-        ${g.description ? `<span class="desc">${esc(g.description)}</span>` : ''}
-        <span class="by">${groupOf(g)?.personal ? `${icon('lock')} Only you` : `${esc(groupOf(g)?.name ?? '')} · by ${esc(g.owner)}`} · v${g.version}</span>
-      </a>`).join('') || '<p class="muted">No apps yet. Ask your agent to add one.</p>'}
-    </div>`;
+    ${info.guis.length ? '<section aria-label="Home screen"></section>' : '<p class="muted">No apps yet. Ask your agent to add one.</p>'}`;
+  if (info.guis.length) drawHome(main.querySelector('section'));
   hydrateTiles(main);
   markDownloads();
   main.querySelectorAll('[data-offer]').forEach((box) => {
@@ -484,14 +485,34 @@ function renderDashboard() {
   });
 }
 
-// Apps as listed: starred first, then the rest; A-Z within each.
-function listedApps() {
-  const rank = (g) => (g.visibility === 'starred' ? 0 : 1);
-  return [...info.guis].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+// Each person's own arrangement of the apps (home.js), kept with their account.
+let home = null, homePage = 0;
+const byName = () => [...info.guis].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+function drawHome(box) {
+  const s = store, layout = layoutOf(s.home, info.guis), app = (id) => info.guis.find((g) => g.id === id);
+  if (!s.home) s.saveHome(layout); // from now on, apps that arrive are new
+  home = mountHome(box, {
+    layout, page: homePage, icon, nameOf: (id) => app(id).name,
+    drawApp: (id) => `<a href="#/gui/${id}">${tile(app(id), 'lg')}<span class="marks" data-app="${id}"></span>
+      <span class="label">${layout.fresh.includes(id) ? '<i class="new" title="New"></i>' : ''}${esc(app(id).name)}</span></a>`,
+    about: (id) => { const g = app(id), group = groupOf(g); return `<span><strong>${esc(g.name)}</strong> <span class="muted">${group?.personal ? 'Only you' : `${esc(group?.name ?? '')} · by ${esc(g.owner)}`} · v${g.version}</span></span>
+      <span class="muted">${esc(g.description ?? '')}</span>`; },
+    onSave: (next) => s.saveHome(next),
+    onPage: (page) => { homePage = page; },
+    onAll: openDrawer,
+    onRemoved: (id) => toast(`${app(id).name} is still under All apps`, 3000),
+    onDone: renderDashboard, // with whatever arrived meanwhile
+  });
 }
-
-const STAR = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg>';
-const badge = (g) => (g.visibility === 'starred' ? `<span class="badge star" title="Starred">${STAR}<span class="sr-only">Starred</span></span>` : '');
+// Opening an app is what makes it no longer new.
+function noLongerNew(id) {
+  const layout = layoutOf(store.home, info.guis);
+  if (store.home && layout.fresh.includes(id)) store.saveHome({ ...layout, fresh: layout.fresh.filter((x) => x !== id) });
+}
+function backOnHome(id) {
+  const { pages, removed, fresh } = layoutOf(store.home, info.guis);
+  store.saveHome({ pages: pages.at(-1).length < PAGE ? [...pages.slice(0, -1), [...pages.at(-1), id]] : [...pages, [id]], removed: removed.filter((x) => x !== id), fresh });
+}
 
 // Allow or refuse an agent that asked to be connected. It gets an agent key of its own.
 function renderConnect(ask) {
@@ -636,6 +657,7 @@ async function renderGui(id, turn, path) {
   let listed = info.guis.find((g) => g.id === id);
   renderTop(listed?.name ?? 'Loading…', listed);
   store.warm(id);
+  if (listed) noLongerNew(id);
   let gui = await store.gui(id);
   const kept = !!gui;
   if (!gui) {
@@ -945,7 +967,7 @@ function openStore(user) {
     if (s !== store || !fresh?.me) return;
     info = { ...fresh, email: user.email };
     const [, route] = location.hash.split('/');
-    if ((!route || route === 'view') && drawer.hidden) renderDashboard();
+    if ((!route || route === 'view') && drawer.hidden && !home?.arranging) renderDashboard();
     if (route === 'settings') renderGroups();
     if (route === 'gui') appChanged();
     tidyFiles(s).catch((err) => console.warn('[potluck] files not tidied', err));

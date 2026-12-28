@@ -81,8 +81,8 @@ test('first visit online: sets up the device copy and opens apps', async () => {
   await page.goto(servers.webUrl);
   await page.evaluate((s) => localStorage.setItem('sb-127-auth-token', JSON.stringify(s)), makeSession(alex, 30 * 24 * 3600));
   await page.reload();
-  await page.waitForSelector('.app-card', { timeout: 30000 });
-  assert.equal(await page.locator('.app-card strong').first().textContent(), 'Notes');
+  await page.waitForSelector('.home-app', { timeout: 30000 });
+  assert.equal(await page.locator('.home-app .label').first().textContent(), 'Notes');
   await page.waitForFunction(() => document.querySelector('#syncstatus')?.dataset.tone === 'ok', null, { timeout: 30000 });
   await openApp();
   assert.deepEqual(await notes(), ['first (alex)']);
@@ -94,7 +94,7 @@ test('fully offline: opens instantly from the device and keeps working', async (
   await context.setOffline(true);
   const started = Date.now();
   await page.goto(`${servers.webUrl}/#/`);
-  await page.waitForSelector('.app-card');
+  await page.waitForSelector('.home-app');
   const tookMs = Date.now() - started;
   assert.ok(tookMs < 3000, `dashboard took ${tookMs} ms`);
   await openApp();
@@ -195,7 +195,7 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
   const one = await create('Files one', ['alex/a.bin', 'alex/b.bin']);
   const two = await create('Files two', ['alex/b.bin', 'alex/missing.bin']);
   await syncNow();
-  const show = async (id) => { await page.goto(`${servers.webUrl}/#/`); await page.waitForSelector('.app-card'); await page.goto(`${servers.webUrl}/#/gui/${id}`); await page.waitForSelector('iframe'); await appFrame().waitForSelector('#s', { state: 'attached' }); };
+  const show = async (id) => { await page.goto(`${servers.webUrl}/#/`); await page.waitForSelector('.home-app'); await page.goto(`${servers.webUrl}/#/gui/${id}`); await page.waitForSelector('iframe'); await appFrame().waitForSelector('#s', { state: 'attached' }); };
   const state = (s) => page.waitForSelector(`#syncstatus[data-download="${s}"]`);
   // The download is in the sync panel: open it, press its button, close it.
   const press = async (id = '#download') => {
@@ -235,7 +235,7 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
   assert.deepEqual(await kept(), ['b.bin', 'c.bin'], 'the new list replaced the old one');
   assert.deepEqual([...servers.stats.files].sort(), ['alex/a.bin', 'alex/b.bin', 'alex/c.bin'], 'each file fetched once');
 
-  const marked = () => page.locator('.app-card:has(.downloaded) strong').allTextContents();
+  const marked = () => page.locator('.home-app:has(.downloaded) .label').allTextContents();
   await page.goto(`${servers.webUrl}/#/`);
   await page.waitForSelector('.downloaded');
   assert.deepEqual(await marked(), ['Files one'], 'the apps page marks downloaded apps');
@@ -256,7 +256,7 @@ test('downloads: a choice per app, then offline, updated when the list changes, 
   await page.waitForTimeout(300);
   assert.deepEqual(await kept(), ['b.bin', 'missing.bin'], 'a file another download needs stays');
   await page.goto(`${servers.webUrl}/#/`);
-  await page.waitForSelector('.app-card');
+  await page.waitForSelector('.home-app');
   assert.equal(await page.locator('#syncstatus[data-download]').count(), 0);
   await page.waitForSelector('.downloaded');
   assert.deepEqual(await marked(), ['Files two']);
@@ -267,7 +267,7 @@ test('a network that hangs: starts at once, works, and reports offline after the
   await context.route(`${servers.apiUrl}/**`, hang);
   const started = Date.now();
   await page.goto(`${servers.webUrl}/#/`);
-  await page.waitForSelector('.app-card');
+  await page.waitForSelector('.home-app');
   assert.ok(Date.now() - started < 3000, 'dashboard did not wait for the network');
   await openApp();
   await appFrame().evaluate(() => db.insert('alex.notes', { text: 'hotspot' }));
@@ -359,7 +359,7 @@ test('a new deploy takes over on the next visit, not mid-visit', async () => {
   servers.setVersion('test2');
   await page.goto(`${servers.webUrl}/#/`);
   await page.reload(); // browsers check for a new version when the site is loaded
-  await page.waitForSelector('.app-card');
+  await page.waitForSelector('.home-app');
   await page.evaluate(() => { window.__same = true; });
   await page.waitForSelector('#appupdate', { timeout: 15000 }); // offered, not forced
   assert.ok(await page.evaluate(() => window.__same), 'the page was not reloaded');
@@ -369,7 +369,7 @@ test('a new deploy takes over on the next visit, not mid-visit', async () => {
   page = await context.newPage();
   await old.close();
   await page.goto(`${servers.webUrl}/#/`);
-  await page.waitForSelector('.app-card');
+  await page.waitForSelector('.home-app');
   assert.match(await page.evaluate(() => [...document.scripts].map((s) => s.src).join(' ')), /v=test2/);
 });
 
@@ -404,7 +404,7 @@ test('the installed app reopens where it was left', async () => {
     const p = await context.newPage();
     if (installed) await p.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
     await p.goto(`${servers.webUrl}/`);
-    await p.waitForSelector('.app-card, iframe');
+    await p.waitForSelector('.home-app, iframe');
     return p;
   };
   await page.goto(`${servers.webUrl}/#/gui/${guiId}/day-2`);
@@ -423,13 +423,13 @@ test('the installed app reopens where it was left', async () => {
   await p.close();
   // A plain browser tab opens what its address names.
   p = await reopen({ installed: false });
-  assert.equal(await p.locator('.app-card').count() > 0, true);
+  assert.equal(await p.locator('.home-app').count() > 0, true);
   // Going back to the dashboard is a place as well.
   await p.goto(`${servers.webUrl}/#/`);
-  await p.waitForSelector('.app-card');
+  await p.waitForSelector('.home-app');
   await p.close();
   p = await reopen({ installed: true });
-  assert.equal(await p.locator('.app-card').count() > 0, true);
+  assert.equal(await p.locator('.home-app').count() > 0, true);
   assert.equal(await p.locator('iframe').count(), 0);
   await p.close();
 });

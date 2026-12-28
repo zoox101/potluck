@@ -10,7 +10,7 @@
 const VERSION = 'dev';
 const SHELL = `potluck-shell-${VERSION}`;
 const CDN = 'potluck-cdn';
-const FILES = ['./', 'app.js?v=dev', 'sdk.js?v=dev', 'local.js?v=dev', 'config.js?v=dev', 'style.css?v=dev', 'ui/1.js?v=dev', 'ui/1.css?v=dev',
+const FILES = ['./', 'app.js?v=dev', 'sdk.js?v=dev', 'local.js?v=dev', 'home.js?v=dev', 'config.js?v=dev', 'style.css?v=dev', 'ui/1.js?v=dev', 'ui/1.css?v=dev',
   'manifest.webmanifest', 'llms.txt', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/favicon-32.png', 'icons/apple-touch-icon.png'];
 const CDN_HOSTS = new Set(['cdn.jsdelivr.net']);
 const DEV = VERSION === 'dev'; // a local copy: always try the network first, so edits show up

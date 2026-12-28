@@ -96,10 +96,10 @@ test('apps: deleting, code and settings', async () => {
   await undo(alex, /Changed the code of Plan \(now version 2\)/); // any member of the group
   let g = await app(sam, id);
   assert.deepEqual([g.code, g.version, g.versions], ['one', 3, 3]);
-  await bot('update_gui_metadata', { id, name: 'Oops', icon: '', visibility: 'starred' });
+  await bot('update_gui_metadata', { id, name: 'Oops', icon: '' });
   await undo(sam, /settings of Plan/);
   g = await app(alex, id);
-  assert.deepEqual([g.name, g.icon, g.visibility], ['Plan', 'map', 'default']);
+  assert.deepEqual([g.name, g.icon], ['Plan', 'map']);
   await bot('delete_gui', { id });
   assert.equal(await app(alex, id), null);
   await bot((await changes(alex))[0].undo.fn, (await changes(alex))[0].undo.args);

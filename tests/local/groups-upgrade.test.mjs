@@ -18,7 +18,7 @@ before(async () => {
       await w('set_table_options', { table_name: 'will.plans', shared: true, history: true });
       await w('insert_row', { table_name: 'will.places', data: { name: 'A' } });
       await w('insert_row', { table_name: 'will.plans', data: { name: 'P' } });
-      map = (await w('create_gui', { name: 'Map', reads: ['will.places'], code: `<script>L.tileLayer('https://{s}.tile.example.org/{z}'); fetch("https://api.example.com/v1"); 'will.plans'; 'will.plans_old'; 'https://\${s}.cdn.example.net/'</script>` })).id;
+      map = (await w('create_gui', { name: 'Map', visibility: 'starred', reads: ['will.places'], code: `<script>L.tileLayer('https://{s}.tile.example.org/{z}'); fetch("https://api.example.com/v1"); 'will.plans'; 'will.plans_old'; 'https://\${s}.cdn.example.net/'</script>` })).id;
       hidden = (await w('create_gui', { name: 'Draft', visibility: 'hidden', code: 'x' })).id;
       await old.pool.query(`insert into storage.objects (bucket_id, name) values ('files', 'will/a.jpg')`);
     },
@@ -41,10 +41,8 @@ test('apps keep the tables they use, including ones they never listed', async ()
   assert.deepEqual(g.asks, { files: [], tables: [], connectors: [] });
 });
 
-test('hidden apps become ordinary ones, and nothing can be hidden any more', async () => {
-  assert.equal((await as(will)('describe_gui', { id: hidden })).visibility, 'default');
-  await assert.rejects(as(will)('update_gui_metadata', { id: hidden, visibility: 'hidden' }), /check constraint/);
-  assert.equal((await as(will)('update_gui_metadata', { id: hidden, visibility: 'starred' })).visibility, 'starred');
+test('everyone\'s home screen starts with the starred apps, then A to Z', async () => {
+  assert.deepEqual((await as(kevin)('describe')).home_screen, { pages: [[map, hidden]], removed: [], fresh: [] });
 });
 
 test('row rules survive: shared tables stay shared, others stay their owners\'', async () => {

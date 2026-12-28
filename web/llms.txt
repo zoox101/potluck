@@ -44,16 +44,18 @@ Sharing is the person's decision, so agent keys can't do it: moving existing pag
 
 ## 4. Add a page
 
-A page (a GUI) is one self-contained HTML document. Its code and its metadata (name, icon, visibility, ...) are changed separately: `create_gui` makes a page, `update_gui_code` saves new code as a new version, and `update_gui_metadata` changes the rest without a new version. The site renders it in a sandboxed iframe with a `db` object already defined, and that is the page's only way to reach data (no keys or URLs in page code). External scripts, styles, images and APIs work; open links to other websites with `target="_blank"`. Never send the viewer's private data to other services unless the person asked for that.
+A page (a GUI) is one self-contained HTML document. Its code and its metadata (name, icon, color, ...) are changed separately: `create_gui` makes a page, `update_gui_code` saves new code as a new version, and `update_gui_metadata` changes the rest without a new version. The site renders it in a sandboxed iframe with a `db` object already defined, and that is the page's only way to reach data (no keys or URLs in page code). External scripts, styles, images and APIs work; open links to other websites with `target="_blank"`. Never send the viewer's private data to other services unless the person asked for that.
 
 1. If the page needs its own data, `create_table` under your username (e.g. `{"name": "packing_list", "columns": [{"name": "item", "type": "text", "required": true}]}` creates `<me>.packing_list`).
 2. Write the HTML using `db`. **Start from https://zoox101.github.io/potluck/starter.html**: a small working page built with Potluck's own components ("The ui library" below) that already fits phones, works offline, follows light and dark, and shows everyone's changes live. Change its table, content and look to suit.
-3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, `waiting_for_approval` if the person has to allow something, and `fix`: problems found in the code. Fix those and save again before you call it done.
-4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, read the part you need with `get_gui_lines` and change it with `edit_gui_code` (or send the whole new `code` with `update_gui_code`); to rename it, change its icon or its visibility, `update_gui_metadata`.
+3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, and an `icon` and `color` for people's home screens. Keep `name` short: two lines of about 11 characters show under the icon. Pick an icon and color that stand apart from the person's other apps: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, `waiting_for_approval` if the person has to allow something, and `fix`: problems found in the code. Fix those and save again before you call it done.
+4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, read the part you need with `get_gui_lines` and change it with `edit_gui_code` (or send the whole new `code` with `update_gui_code`); to rename it or change its icon, `update_gui_metadata`.
 
 After someone has opened the page, `check_app` also says how that went on their device: wider than the screen, an error, slow to show. Run it before you change an existing page, and when someone says a page looks wrong.
 
-Every page has a `visibility`: `default` or `starred` (listed first, with a star), which any member of its group can change. To try a page out before others see it, leave it in "Just me".
+To try a page out before others see it, leave it in "Just me".
+
+Each person arranges their own home screen, like a phone's: pages of up to 20 apps. A new app lands in the first free place on the last page, with a dot until it's opened. `describe` returns yours as `home_screen` (`pages`, and `removed`: apps taken off it, still listed under All apps). Leave it alone unless the person asks; then send the whole arrangement with `arrange_home`.
 
 The `db` object inside a page:
 
@@ -278,11 +280,12 @@ Edits and deletes of rows, new app code and settings, deleted apps, tables, colu
 | `delete_connector` | `name` (owner only) | `name` |
 | `move_connector` | `name`, `group_id` (owner only; a shared group needs the person) | the connector |
 | `recent_calls` | `connector?`, `max_calls?` (default 50) | `[{at, connector, action, args, by, agent, gui, changes, status, error}]`, newest first; `args` only for calls that change something |
-| `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `visibility?` (default `default`), `group_id?` (default "Just me") | `{id, version, waiting_for_approval?, fix?}` |
+| `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `group_id?` (default "Just me") | `{id, version, waiting_for_approval?, fix?}` |
 | `update_gui_code` | `id`, `code`, `reads?` | `{id, version, waiting_for_approval?, fix?}` (the new version) |
 | `get_gui_lines` | `id`, `find?` (a text; shows the lines containing it, with `around?` lines on each side) or `from_line?`, `to_line?` (default the first 200) | `{version, lines, found?, code}`: numbered lines of the latest code |
 | `edit_gui_code` | `id`, `edits`: `[{old, new}]`, `base_version` (the version you read), `reads?` | `{id, version, waiting_for_approval?, fix?}`. Each `old` must be in the code exactly once; nothing is saved unless every edit fits |
-| `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `icon`, `color`, `visibility` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
+| `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `icon`, `color` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
+| `arrange_home` | `home`: `{pages: [[app id, ...], ...], removed?: [id, ...]}` | the arrangement as kept. An app in neither list is put back at the end |
 | `describe_gui` | `id` | the GUI's metadata (no code) |
 | `check_app` | `id` | `{version, fix, devices, slowest_ms}`: what to fix in the latest version, from its code and from how it opened on the `devices` that opened it |
 | `get_gui` | `id`, `version?` (default latest) | the GUI's metadata with that version's `code` and the version count |

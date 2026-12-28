@@ -993,6 +993,15 @@ async function handle(s, method, args, id = null) {
     }
     case 'sync_now': return s.sync();
     case 'connect': return connect(s, args, id);
+    case 'usage_totals': try {
+      const totals = await rpc(method);
+      s.keepResult(method, totals);
+      return totals;
+    } catch (err) {
+      const last = isOffline(err) ? await s.keptResult(method) : null;
+      if (last) return last;
+      throw err;
+    }
     default:
       try {
         const out = await rpc(method, args);

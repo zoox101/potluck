@@ -195,4 +195,4 @@ export const SDK = `<script>
 <\/script>`;
 
 // Methods a GUI may call. GUI management stays in the shell.
-export const ALLOWED = new Set(['rows', 'users', 'query', 'insert_row', 'insert_rows', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe', 'sync_now', 'connect']);
+export const ALLOWED = new Set(['rows', 'users', 'query', 'insert_row', 'insert_rows', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe', 'sync_now', 'connect', 'usage_totals']);

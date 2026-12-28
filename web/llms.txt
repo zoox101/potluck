@@ -173,6 +173,38 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 | `remove` | `paths` (your own) | `{removed: [...]}` |
 | `restore` | `change` (from `recent_changes`) | `{path}`: puts back a deleted or replaced file |
 
+## Connectors (other services, and things at home)
+
+A page may `fetch` a public site itself if that site allows it. Use a connector when it doesn't, when the service needs a key, or for something at home. A connector is a description: an address and the named actions pages may ask of it. Potluck's server makes the request and adds the key, so no page or agent ever sees it. `describe` lists the ones you can use under `connectors`; look there first.
+
+```js
+const usage = await db.connect('will.cloudflare', 'getUsage', { days: 30 }); // parsed JSON, or text
+const last = await db.connect('will.cloudflare', 'getUsage', { days: 30 }, { saved: true }); // this device's last result at once, or null
+```
+
+Draw the saved result first, then the fresh one, so the page opens at once. Offline, actions that only read answer with their last result by themselves; actions that change something fail, so say so. Errors are worded for people: show `err.message`.
+
+Agents call the same thing with `POST <SUPABASE_URL>/functions/v1/connect` and `{"connector", "action", "args"}` (the `connect` tool in the connector for chat apps). The answer is `{data}`, or `{refused}` / `{unavailable}` with the reason.
+
+To add one, call `create_connector`:
+
+```json
+{"name": "cloudflare", "address": "https://api.cloudflare.com", "description": "Cloudflare usage",
+ "key": {"header": "Authorization", "value": "Bearer {key}"},
+ "actions": {
+   "getZone": {"description": "One zone's details", "path": "/client/v4/zones/{id}", "inputs": {"id": {"type": "text", "required": true}}},
+   "purge": {"description": "Empty a zone's cache", "method": "POST", "path": "/client/v4/zones/{id}/purge_cache", "body": {"files": "{files}"},
+             "inputs": {"id": {"type": "text", "required": true}, "files": {"type": "json", "required": true}}}}}
+```
+
+- `address` is one https site with no path. `path`, `query`, `headers` and `body` belong to actions; `{input}` in them is filled in. A body or query value that is only `"{input}"` keeps its type.
+- An input has a `type` (`text`, `number`, `boolean` or `json`), and may have `required` and `default`.
+- `key` says where the key goes: a header, or `{"query": "api_key"}`. **Never ask for the key, and never put one in a connector, page or table.** The user enters it at `#/settings` under Connectors, once, for that address.
+- Actions other than `GET` count as changing something; set `"changes": false` on a `POST` that only reads. Set `"confirm": true` on whatever sends something to other people or spends money: the person is asked each time, and agents can't do it.
+- Offer only the actions that are needed, each as narrow as it can be. The server allows 120 calls a minute per person and answers of up to 5 MB.
+- A connector is in one group, like a table. Pages in that group use it at once; a page elsewhere asks the person first. Moving a page takes along the connectors it uses.
+- Connectors with a `home` run on someone's own computer, and what they do is set there. They work only while it is connected.
+
 ## Rules
 
 - Tables are named `owner.table`. You can only create tables under your own username, and only a table's owner changes its schema.
@@ -194,7 +226,7 @@ Edits and deletes of rows, new app code and settings, deleted apps, tables, colu
 
 | Function | Arguments | Returns |
 |---|---|---|
-| `describe` | | `{me, groups, tables, guis, offers, help}` |
+| `describe` | | `{me, groups, tables, guis, connectors, homes, offers, help}` |
 | `create_group` | `name` | its id (the person adds people on the site) |
 | `create_table` | `name`, `columns`: `[{name, type, required?}]`, `group_id?` (default "Just me") or `gui?` (made for that page: goes into its group, approved for it) | `owner.table` |
 | `add_column` | `table_name`, `column_spec`: `{name, type, required?}` | `owner.table` |
@@ -216,6 +248,11 @@ Edits and deletes of rows, new app code and settings, deleted apps, tables, colu
 | `query` | `sql` (one read-only `SELECT`; use `owner.table` names), `gui?` (see only what that page may) | array of rows |
 | `sync_pull` | `since` (a change number, 0 for all), `max_changes?` | `{seq, more, changes: [{t, id, row}], users}`: rows changed since then (`row` is null once deleted); used by the site to sync devices |
 | `sync_table` | `table_name`, `ids?` | `{seq, rows}`: every row of the table, or just those ids |
+| `create_connector` | `name`, `address`, `actions`, `description?`, `key?` (where its key goes, never the key), `group_id?` (default "Just me") | the connector, and `next` if the user has to enter its key |
+| `update_connector` | `name`, any of `address`, `actions`, `description`, `key` (`{}`: needs none) (owner only) | the connector. A new address needs its key entered again |
+| `delete_connector` | `name` (owner only) | `name` |
+| `move_connector` | `name`, `group_id` (owner only; a shared group needs the person) | the connector |
+| `recent_calls` | `connector?`, `max_calls?` (default 50) | `[{at, connector, action, args, by, agent, gui, changes, status, error}]`, newest first; `args` only for calls that change something |
 | `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `visibility?` (default `default`), `group_id?` (default "Just me") | `{id, version, waiting_for_approval?, fix?}` |
 | `update_gui_code` | `id`, `code`, `reads?` | `{id, version, waiting_for_approval?, fix?}` (the new version) |
 | `get_gui_lines` | `id`, `find?` (a text; shows the lines containing it, with `around?` lines on each side) or `from_line?`, `to_line?` (default the first 200) | `{version, lines, found?, code}`: numbered lines of the latest code |

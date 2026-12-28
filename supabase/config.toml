@@ -438,3 +438,7 @@ verify_jwt = false
 # The connector: it checks the agent's key itself, and answers sign-in requests from anyone.
 [functions.mcp]
 verify_jwt = false
+
+# Connectors: it checks who is calling through the database.
+[functions.connect]
+verify_jwt = false

@@ -138,13 +138,18 @@ const TOOLS: Record<string, Tool> = {
     required: ["name", "columns"], run: (k, a) => rpc(k, "create_table", a),
   },
   insert_rows: { description: "Add rows to a table, at most 200 at a time.", annotations: WRITE, props: { table_name: S("owner.table"), rows: { type: "array", items: { type: "object" } } }, required: ["table_name", "rows"], run: (k, a) => rpc(k, "insert_rows", a) },
+  connect: {
+    description: "Use a connector (a service outside Potluck, or something at home): one of its actions, as listed by describe. See the guide's \"Connectors\".", annotations: ANY,
+    props: { connector: S("Its name, as owner.name"), action: S("One of its actions"), args: { type: "object", description: "The action's inputs, by name" } }, required: ["connector", "action"],
+    run: async (k, a) => { const r = await post(`${API}/functions/v1/connect`, k, { connector: a.connector, action: a.action, args: a.args ?? {} }) as any; if (r.refused || r.unavailable) throw new Refused(r.refused ?? r.unavailable); return r.data; },
+  },
   files: {
     description: "Store, list, link and remove files (images, audio, ...). See the guide's \"Files\".", annotations: ANY,
     props: { action: { type: "string", enum: ["upload", "upload_url", "urls", "list", "remove", "restore"] }, path: S("For upload: relative to the person's folder"), base64: S("The content, for upload"), contentType: S("e.g. image/jpeg"), gui: S("The app the file is for"), paths: { type: "array", items: { type: "string" } }, folder: S("For list"), change: { type: "integer" } },
     required: ["action"], run: (k, a) => post(`${API}/functions/v1/files`, k, a),
   },
   call: {
-    description: "Any other function in the guide's \"Functions\" list: update_row, delete_row, add_column, update_gui_metadata, check_app, recent_changes, undo_change and more.", annotations: ANY,
+    description: "Any other function in the guide's \"Functions\" list: update_row, delete_row, add_column, update_gui_metadata, create_connector, check_app, recent_changes, undo_change and more.", annotations: ANY,
     props: { function: S("The function's name"), args: { type: "object", description: "Its arguments, by name" } }, required: ["function"],
     run: async (k, a) => {
       const listed = new Set([...(await guideText()).matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]));

@@ -53,7 +53,7 @@ function api(pool) {
     }
     return argTypes.get(fn);
   }
-  async function call(fn, args = {}, { user = null, key = null } = {}) {
+  async function call(fn, args = {}, { user = null, key = null, service = false } = {}) {
     if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error('bad function name');
     const types = await typesOf(fn);
     const names = Object.keys(args);
@@ -69,7 +69,7 @@ function api(pool) {
     try {
       await client.query('begin');
       await client.query(`select set_config('role', $1, true), set_config('request.jwt.claims', $2, true), set_config('request.headers', $3, true)`,
-        [user ? 'authenticated' : 'anon', JSON.stringify(user ? { sub: user.id, email: user.email, role: 'authenticated' } : { role: 'anon' }),
+        [service ? 'service_role' : user ? 'authenticated' : 'anon', JSON.stringify(user ? { sub: user.id, email: user.email, role: 'authenticated' } : { role: 'anon' }),
          JSON.stringify(key ? { 'x-potluck-key': key } : {})]);
       const { rows } = await client.query(sql, values);
       await client.query('commit');
@@ -116,7 +116,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
 // Start the API on apiPort and (optionally) the shell on webPort. Returns {close, apiUrl, webUrl, stats}.
 // version: serve the shell as a deploy would (?v=dev and VERSION = 'dev' replaced), so the service worker
 // runs as it does on the live site; change it later with setVersion().
-export async function startServers(db, { apiPort = 54321, webPort = null, version = 'dev' } = {}) {
+export async function startServers(db, { apiPort = 54321, webPort = null, version = 'dev', functions = {}, realtime = false } = {}) {
   const stats = { rpc: [] };
   const stored = new Map(); // file storage: path -> Buffer; reads are counted in stats.files
   stats.files = [];
@@ -132,11 +132,21 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
     if (m && req.method === 'POST') {
       stats.rpc.push(m[1]);
       try {
-        const data = await db.call(m[1], body ? JSON.parse(body) : {}, { user: userFromToken(req.headers.authorization), key: req.headers['x-potluck-key'] });
+        const data = await db.call(m[1], body ? JSON.parse(body) : {}, { user: userFromToken(req.headers.authorization), key: req.headers['x-potluck-key'], service: req.headers.apikey === 'test-service-key' });
         return json(res, 200, data);
       } catch (err) {
         return json(res, err.status || 400, { message: err.message, code: err.code || '' });
       }
+    }
+    const f = functions[url.pathname.match(/^\/functions\/v1\/([a-z]+)$/)?.[1]]; // functions run with Deno by a test
+    if (f) {
+      const r = await fetch(f, { method: req.method, headers: Object.fromEntries(['apikey', 'authorization', 'content-type', 'x-potluck-key'].filter((h) => req.headers[h]).map((h) => [h, req.headers[h]])), body: raw });
+      res.writeHead(r.status, { ...cors, 'Content-Type': 'application/json' });
+      return res.end(await r.text());
+    }
+    if (url.pathname === '/realtime/v1/api/broadcast') {
+      for (const m of JSON.parse(body).messages) for (const [ws, topics] of sockets) if (topics.has(`realtime:${m.topic}`)) ws.send(JSON.stringify({ topic: `realtime:${m.topic}`, event: 'broadcast', payload: { event: m.event, payload: m.payload, type: 'broadcast' }, ref: null }));
+      return json(res, 202);
     }
     if (url.pathname === '/storage/v1/object/sign/files' && req.method === 'POST') {
       const { paths } = JSON.parse(body);
@@ -182,6 +192,19 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
     }
     json(res, 404, { message: `Not in the mock: ${req.method} ${url.pathname}` });
   });
+  const sockets = new Map(); // ws -> topics joined
+  if (realtime) {
+    const { WebSocketServer } = await import('ws');
+    new WebSocketServer({ server: apiServer }).on('connection', (ws) => {
+      sockets.set(ws, new Set());
+      ws.on('close', () => sockets.delete(ws));
+      ws.on('message', (text) => {
+        const m = JSON.parse(text);
+        if (m.event === 'phx_join') sockets.get(ws).add(m.topic);
+        ws.send(JSON.stringify({ topic: m.topic, event: 'phx_reply', ref: m.ref, payload: { status: 'ok', response: {} } }));
+      });
+    });
+  }
   await new Promise((ok) => apiServer.listen(apiPort, '127.0.0.1', ok));
   const apiUrl = `http://127.0.0.1:${apiServer.address().port}`;
 

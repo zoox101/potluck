@@ -1,0 +1,12 @@
+[Unit]
+Description=Potluck at home: carries out calls for things only this computer can reach
+After=network-online.target
+
+[Service]
+ExecStart=/bin/bash -c 'source "$HOME/.nvm/nvm.sh" && exec node "$HOME/.potluck-home/potluck-home.mjs"'
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

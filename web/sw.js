@@ -24,7 +24,10 @@ self.addEventListener('install', (e) => {
 });
 
 // The shell asks a waiting version to take over when it starts (see app.js).
-self.addEventListener('message', (e) => { if (e.data === 'activate') self.skipWaiting(); });
+self.addEventListener('message', (e) => {
+  if (e.data === 'activate') self.skipWaiting();
+  if (e.data === 'claim') e.waitUntil(self.clients.claim().catch(() => {})); // a page that opened while this was taking over
+});
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {

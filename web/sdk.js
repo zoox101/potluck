@@ -133,6 +133,9 @@ export const SDK = `<script>
     subscribe,
     upload: (path, file, contentType) => call('file_upload', { path, file, contentType }),
     fileUrl,
+    // Ask a connector for something outside Potluck: db.connect('will.cloudflare', 'getUsage', {days: 30}). Offline,
+    // what only reads answers with its last result on this device. {saved: true} gives that at once, or null.
+    connect: (connector, action, args = {}, { saved = false } = {}) => call('connect', { connector, action, args, saved }),
     // The files this app needs to work fully offline, and roughly how many bytes they take. The shell offers
     // them as a download in the top bar. Resolves once they are all on this device (maybe never).
     offline: (paths, bytes) => call('offline', { paths, bytes }),
@@ -163,4 +166,4 @@ export const SDK = `<script>
 <\/script>`;
 
 // Methods a GUI may call. GUI management stays in the shell.
-export const ALLOWED = new Set(['rows', 'users', 'query', 'insert_row', 'insert_rows', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe', 'sync_now']);
+export const ALLOWED = new Set(['rows', 'users', 'query', 'insert_row', 'insert_rows', 'update_row', 'delete_row', 'create_table', 'add_column', 'describe', 'sync_now', 'connect']);

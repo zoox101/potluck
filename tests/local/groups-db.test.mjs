@@ -112,7 +112,7 @@ test('tables in the app\'s own group work at once; one from another group waits 
   await assert.rejects(bot('approve_app', { id: two.id, tables: ['alex.places'] }), /Only a person can/);
   await assert.rejects(as(sam)('approve_app', { id: two.id, tables: ['alex.places'] }), /not found/);
   const ok = await as(alex)('approve_app', { id: two.id, tables: ['alex.places'] });
-  assert.deepEqual([ok.reads, ok.asks], [['alex.fresh', 'alex.places'], { files: [], tables: [] }]);
+  assert.deepEqual([ok.reads, ok.asks], [['alex.fresh', 'alex.places'], { files: [], tables: [], connectors: [] }]);
   await bot('update_gui_metadata', { id: one.id, reads: ['alex.fresh', 'alex.places'] });
   const no = await as(alex)('approve_app', { id: one.id, tables: ['alex.places'], allow: false });
   assert.deepEqual([no.reads, no.asks.tables], [['alex.fresh'], []]);
@@ -251,7 +251,7 @@ test('two apps share files as they share tables: linking, moving, borrowing, und
   assert.deepEqual((await as(sue)('move_preview', { id: album })).shared, []);
   await as(tom)('open_files', { paths: pics, gui: map });
   await as(tom)('open_files', { paths: pics, gui: map });
-  assert.deepEqual(await as(sue)('move_preview', { id: album }), { tables: [], files: 3, shared: [{ app: 'Map', tables: [], files: 2 }] });
+  assert.deepEqual(await as(sue)('move_preview', { id: album }), { tables: [], files: 3, connectors: [], shared: [{ app: 'Map', tables: [], files: 2, connectors: [] }] });
 
   // Leaving the shared ones behind: both apps go on working.
   await as(sue)('move_app', { id: album, group_id: mine, shared: false });

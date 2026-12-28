@@ -232,6 +232,9 @@ export class Store {
       throw err;
     }
   }
+  // The same for other answers worth having offline (connectors'): kept under any text.
+  keepResult(text, data) { return this.#keepResult(text, data).catch(() => {}); }
+  async keptResult(text) { return (await this.#keptResult(text).catch(() => null))?.rows ?? null; }
   #resultsName() { return `potluck-results-${this.uid}`; }
   async #resultKey(text) {
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));

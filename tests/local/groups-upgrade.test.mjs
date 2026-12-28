@@ -38,7 +38,7 @@ test('everything goes into Ha Family, made by will, with every member', async ()
 test('apps keep the tables they use, including ones they never listed', async () => {
   const g = await as(kevin)('describe_gui', { id: map });
   assert.deepEqual(g.reads, ['will.places', 'will.plans']);
-  assert.deepEqual(g.asks, { files: [], tables: [] });
+  assert.deepEqual(g.asks, { files: [], tables: [], connectors: [] });
 });
 
 test('hidden apps become ordinary ones, and nothing can be hidden any more', async () => {

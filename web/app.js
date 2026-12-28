@@ -38,6 +38,7 @@ if ('serviceWorker' in navigator) {
     const takeOver = () => { if (hadWorker) r.waiting?.postMessage('activate'); drawShellVersion(); };
     r.addEventListener('updatefound', () => r.installing?.addEventListener('statechange', takeOver));
     if (r.waiting) takeOver();
+    if (!hadWorker && r.active) r.active.postMessage('claim');
   }).catch((err) => console.warn('[potluck] no offline shell', err));
 }
 
@@ -558,6 +559,11 @@ function renderSettings() {
         <div id="changes" class="card"><span class="muted">Loading…</span></div>
       </section>
       <section>
+        <h2>Connectors</h2>
+        <p class="muted" style="margin:0">How apps reach other services and things at home. Your agent adds them; you enter their keys here, never in a chat.</p>
+        <div id="connectors" class="grid"></div>
+      </section>
+      <section>
         <h2>Connect an agent</h2>
         <p class="muted" style="margin:0">Add this address as a custom connector in Claude or another chat app, then sign in when it asks. It appears below, where you can disconnect it.</p>
         <div class="card"><div class="row"><code style="word-break:break-all">${esc(CONNECTOR)}</code><button id="copyconnector">Copy</button></div></div>
@@ -572,6 +578,7 @@ function renderSettings() {
   main.querySelector('#out').onclick = act(signOut);
   main.querySelector('#copyconnector').onclick = act(async (e) => { const b = e.currentTarget; await navigator.clipboard.writeText(CONNECTOR); b.textContent = 'Copied'; });
   renderGroups();
+  renderConnectors();
   renderChanges();
   main.querySelector('#newgroup').onclick = act(async () => {
     const name = prompt('Name the group (e.g. "Taiwan Trip")')?.trim();
@@ -849,6 +856,7 @@ async function handle(s, method, args, id = null) {
       return id && d ? { ...d, tables: d.tables.filter((t) => mayUse(s, id, t.table)), guis: d.guis.filter((x) => x === g) } : d;
     }
     case 'sync_now': return s.sync();
+    case 'connect': return connect(s, args, id);
     default:
       try {
         const out = await rpc(method, args);
@@ -857,6 +865,41 @@ async function handle(s, method, args, id = null) {
       } catch (err) {
         throw isOffline(err) ? new Error(`${method} needs an internet connection. Try again when you're online.`) : err;
       }
+  }
+}
+
+// The connect function carries out connectors, and the server decides who may use which. Asking the person before an
+// action that wants it is the shell's part, since an app could draw a question of its own.
+async function callConnect(body) {
+  const session = (await withTimeout(sb.auth.getSession()).catch(() => null))?.data?.session;
+  if (!session) throw offlineError('Not signed in right now');
+  const res = await fetchWithTimeout(`${SUPABASE_URL}/functions/v1/connect`, {
+    method: 'POST', headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }, 35000);
+  const data = await res.json().catch(() => { throw offlineError('Unexpected reply from the server'); });
+  if (res.ok) return data;
+  throw res.status >= 500 ? offlineError(data.message ?? res.statusText) : new Error(data.message ?? res.statusText);
+}
+async function connect(s, { connector, action, args = {}, saved = false }, gui) {
+  const kept = `connect\n${connector}\n${action}\n${JSON.stringify(args)}`;
+  if (saved) return s.keptResult(kept);
+  const ask = { connector, action, args, gui };
+  try {
+    let r = await callConnect(ask);
+    if (r.confirm) {
+      const given = Object.entries(args).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`.slice(0, 300)).join('\n');
+      if (!confirm(`${guiInfo(s, gui)?.name ?? 'This app'} wants to:\n\n${r.confirm}${given ? `\n\n${given}` : ''}\n\nGo ahead?`)) throw new Error('Not done: you said no');
+      r = await callConnect({ ...ask, confirmed: true });
+    }
+    if (r.refused) { s.syncSoon(0); throw new Error(r.refused); } // it may have just asked for permission
+    if (r.unavailable) throw offlineError(r.unavailable);
+    if (!r.changes) s.keepResult(kept, r.data);
+    return r.data;
+  } catch (err) {
+    if (!isOffline(err)) throw err;
+    const last = await s.keptResult(kept);
+    if (last !== null) return last;
+    throw err;
   }
 }
 
@@ -1293,6 +1336,53 @@ function renderGroups() {
   });
 }
 
+// A key goes from this page to the connect function, which seals it; nothing can show it again.
+function renderConnectors() {
+  const box = main.querySelector('#connectors');
+  if (!box) return;
+  const list = info.connectors ?? [], homes = info.homes ?? [];
+  box.innerHTML = list.map((c) => {
+    const mine = c.owner === info.me, group = groupOf(c), actions = Object.entries(c.actions);
+    return `<div class="card" data-connector="${esc(c.connector)}">
+      <strong>${esc(tableTitle(c.connector))}</strong>
+      <span>${esc(c.description)}</span>
+      <span class="muted">${c.home ? `At ${esc(c.home.name)} · ${c.home.connected ? 'connected' : 'not connected right now'}` : esc(c.address.replace('https://', ''))} · ${group?.personal ? 'only you' : `shared with ${esc(group?.name)}`}</span>
+      <details><summary>What it can do</summary><ul>${actions.map(([, a]) => `<li>${esc(a.description)}${a.confirm ? ' <span class="muted">(asks you each time)</span>' : ''}</li>`).join('')}</ul></details>
+      ${c.key_goes && c.needs_key ? (mine ? `<form class="keyform"><label><span>Its key, which will only ever be sent to <strong>${esc(c.address.replace('https://', ''))}</strong></span><input type="password" name="key" autocomplete="off" required></label><button class="primary">Save key</button></form>` : `<span class="muted">Waiting for ${esc(c.owner)} to enter its key.</span>`) : ''}
+      ${mine ? `<div class="row"><select aria-label="Move to a group"><option value="">Move to…</option>${info.groups.filter((g) => g.id !== c.group).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select>
+        ${c.key_goes && !c.needs_key ? '<button data-nokey>Remove key</button>' : ''}<button data-delete>Delete</button></div>` : ''}
+    </div>`;
+  }).join('') + homes.map((h) => `<div class="card" data-home="${esc(h.id)}"><strong>${esc(h.name)}</strong><span class="muted">A computer of yours that carries out connectors at home.</span><div class="row"><button data-disconnect>Disconnect</button></div></div>`).join('')
+    || '<span class="muted">None yet.</span>';
+  const redo = (fn) => act(async (e) => { if (await fn(e) !== false) { renderConnectors(); renderChanges(); } });
+  box.querySelectorAll('[data-connector]').forEach((card) => {
+    const c = list.find((x) => x.connector === card.dataset.connector), title = tableTitle(c.connector);
+    const on = (sel, event, fn) => { const el = card.querySelector(sel); if (el) el[event] = redo(fn); };
+    on('.keyform', 'onsubmit', async (e) => {
+      const field = e.target.elements.key, key = field.value;
+      field.value = '';
+      await callConnect({ set_key: c.connector, address: c.address, key }).catch((err) => { throw isOffline(err) ? new Error('Saving a key needs an internet connection.') : err; });
+      await store.sync();
+      info = { ...store.info, email: info.email };
+      toast('Key saved', 2500);
+    });
+    on('select', 'onchange', async (e) => {
+      const to = info.groups.find((g) => g.id === e.target.value);
+      e.target.value = '';
+      if (!to) return false;
+      const who = people(to.members);
+      if (!confirm(`Move ${title} to ${to.name}?\n\n${who ? `${who} and the apps there can use it${c.key_goes ? ' with your key, which they never see' : ''}: ${Object.values(c.actions).map((a) => a.description).join('; ')}.` : 'Only you will be able to use it.'}`)) return false;
+      await online('move_connector', { name: c.connector, group_id: to.id });
+    });
+    on('[data-nokey]', 'onclick', async () => { if (!confirm(`Remove the key for ${title}?\n\nIt stops working until you enter one again. This can't be undone.`)) return false; await online('remove_connector_key', { connector: c.connector }); });
+    on('[data-delete]', 'onclick', async () => { if (!confirm(`Delete ${title}?\n\nApps that use it stop working. You can undo this.`)) return false; await online('delete_connector', { name: c.connector }); });
+  });
+  box.querySelectorAll('[data-home]').forEach((card) => {
+    const h = homes.find((x) => x.id === card.dataset.home);
+    card.querySelector('[data-disconnect]').onclick = redo(async () => { if (!confirm(`Disconnect ${h.name}?\n\nIts connectors go too, and apps that use them stop working. This can't be undone.`)) return false; await online('delete_home', { id: h.id }); });
+  });
+}
+
 // What can be undone, newest first. An undo is a change too, so it then shows up here itself.
 async function renderChanges(show = 10) {
   const box = main.querySelector('#changes');
@@ -1350,14 +1440,14 @@ function drawSharePanel(panel, id) {
       ${info.groups.length < 2 ? '<span class="muted">Make a group in <a href="#/settings">Settings</a> to share it.</span>' : ''}` : `<span class="muted">Only ${esc(g.owner)} can move it.</span>`}
     ${others.length ? `<label>Give a copy to <select id="copyto"><option value="">Choose someone…</option>${others.map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>
       <span class="muted">A copy has its own empty data.</span>` : ''}
-    <span class="muted">Uses ${esc(g.reads.map(tableTitle).join(', ') || 'no data')}.</span>`;
+    <span class="muted">Uses ${esc([...g.reads, ...(g.connectors ?? [])].map(tableTitle).join(', ') || 'no data')}.</span>`;
   // What it shares with apps that would stay behind, and whether to take that along.
   const preview = mine ? rpc('move_preview', { id }) : null;
   const count = (n) => `${n.toLocaleString()} file${n === 1 ? '' : 's'}`;
-  const things = (tables, n) => [...tables.map(tableTitle), ...(n ? [count(n)] : [])].join(', ');
+  const things = (tables, n, links = []) => [...tables.map(tableTitle), ...links.map((c) => `the connector ${tableTitle(c)}`), ...(n ? [count(n)] : [])].join(', ');
   preview?.then((p) => {
     if (!p.shared.length) return;
-    panel.querySelector('#sharedrow span').textContent = `Take along what other apps use too: ${p.shared.map((x) => `${things(x.tables, x.files)} (${x.app})`).join('; ')}`;
+    panel.querySelector('#sharedrow span').textContent = `Take along what other apps use too: ${p.shared.map((x) => `${things(x.tables, x.files, x.connectors)} (${x.app})`).join('; ')}`;
     panel.querySelector('#sharedrow').hidden = false;
   }).catch(() => {}); // offline: moving says so
   const pick = (sel, fn) => { const el = panel.querySelector(sel); if (el) el.onchange = act(async () => { const v = el.value; el.value = ''; if (v) await fn(v); }); };
@@ -1368,10 +1458,12 @@ function drawSharePanel(panel, id) {
     const lost = group.members.filter((n) => !target.members.includes(n));
     const who = people(target.members);
     const lines = [who ? `${who} will see this app${moves.length ? ` and everything in: ${moves.map(tableTitle).join(', ')}` : ''}${p.files ? ', with its files' : ''}.` : 'Only you will see it.'];
+    const links = (p.connectors ?? []).filter((c) => take || !p.shared.some((x) => x.connectors.includes(c)));
+    if (who && links.length) lines.push(`They can also use ${links.map((c) => `your connector ${tableTitle(c)}`).join(' and ')}${links.some((c) => info.connectors?.find((x) => x.connector === c)?.key_goes) ? ', which works with your key (they never see it)' : ''}.`);
     if (lost.length) lines.push(`${people(lost) || 'Others'} will lose it.`);
     if (stays.length) lines.push(`Not moved: ${stays.map(tableTitle).join(', ')}. Only people who already see that data will see it in the app.`);
     if (p.shared.length) {
-      const apps = p.shared.map((x) => `${x.app} (${things(x.tables, x.files)})`).join(', '), stay = p.shared.length === 1 ? 'stays' : 'stay';
+      const apps = p.shared.map((x) => `${x.app} (${things(x.tables, x.files, x.connectors)})`).join(', '), stay = p.shared.length === 1 ? 'stays' : 'stay';
       lines.push(take ? `Other apps use some of this too, and ${stay} in ${group.name}: ${apps}. It will stop working there for anyone who isn't in ${target.name}.`
         : `Left in ${group.name}, because other apps there use it: ${apps}. Only people in ${group.name} will see it in this app.`);
     }
@@ -1391,16 +1483,16 @@ function drawSharePanel(panel, id) {
 // What the open app asks for, above it, until someone answers.
 function drawAsks(id) {
   document.getElementById('asks')?.remove();
-  const g = info?.guis.find((x) => x.id === id), tables = g?.asks?.tables ?? [], folders = g?.asks?.files ?? [];
-  if (!tables.length && !folders.length) return;
+  const g = info?.guis.find((x) => x.id === id), tables = g?.asks?.tables ?? [], folders = g?.asks?.files ?? [], connectors = g?.asks?.connectors ?? [];
+  if (!tables.length && !folders.length && !connectors.length) return;
   const from = (t) => { const x = groupOf({ group: info.tables.find((y) => y.table === t)?.group }); return x ? ` in ${x.name}` : ''; };
   const box = Object.assign(document.createElement('div'), { id: 'asks', className: 'card' });
   box.innerHTML = `<strong>${esc(g.name)} asks to use</strong>
-    <ul>${tables.map((t) => `<li>Your data: ${esc(tableTitle(t))}${esc(from(t))}</li>`).join('')}${folders.map((f) => `<li>Your files: ${f.files.toLocaleString()} in ${esc(f.folder)}${esc(groupOf(f) ? ` in ${groupOf(f).name}` : '')}</li>`).join('')}</ul>
-    <span class="muted">People who can edit this app could use it to see that data.</span>
+    <ul>${tables.map((t) => `<li>Your data: ${esc(tableTitle(t))}${esc(from(t))}</li>`).join('')}${folders.map((f) => `<li>Your files: ${f.files.toLocaleString()} in ${esc(f.folder)}${esc(groupOf(f) ? ` in ${groupOf(f).name}` : '')}</li>`).join('')}${connectors.map((c) => `<li>A connector: ${esc(tableTitle(c))}, ${esc(info.connectors?.find((x) => x.connector === c)?.description ?? '')}</li>`).join('')}</ul>
+    <span class="muted">People who can edit this app could use it to see that data${connectors.length ? ' and use that connector' : ''}.</span>
     <div class="row"><button class="primary" id="allow">Allow</button><button id="refuse">Don't allow</button></div>`;
   main.prepend(box);
-  const answer = (allow) => act(async () => { await online('approve_app', { id, tables, folders: folders.map((f) => f.folder), allow }); render(); });
+  const answer = (allow) => act(async () => { await online('approve_app', { id, tables, folders: folders.map((f) => f.folder), connectors, allow }); render(); });
   box.querySelector('#allow').onclick = answer(true);
   box.querySelector('#refuse').onclick = answer(false);
 }

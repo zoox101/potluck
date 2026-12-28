@@ -69,6 +69,9 @@ const discovery = {
   issuer: ME, authorization_endpoint: `${SITE}?connect=1`, token_endpoint: `${ME}/token`, registration_endpoint: `${ME}/register`,
   response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"],
   token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["potluck"],
+  // Found at .../openid-configuration (the only well-known address a function can answer), where clients insist on
+  // these. There are no ID tokens, and so no keys.
+  jwks_uri: `${ME}/jwks`, subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"],
 };
 const resource = { resource: ME, authorization_servers: [ME], scopes_supported: ["potluck"], bearer_methods_supported: ["header"], resource_name: "Potluck" };
 
@@ -180,6 +183,7 @@ Deno.serve(async (req) => {
   try {
     if (req.method === "GET" && /^\/\.well-known\/(openid-configuration|oauth-authorization-server)$/.test(path)) return json(discovery);
     if (req.method === "GET" && path === "/.well-known/oauth-protected-resource") return json(resource);
+    if (req.method === "GET" && path === "/jwks") return json({ keys: [] });
     if (req.method === "POST" && path === "/register") return await register(req);
     if (req.method === "POST" && path === "/token") return await token(req);
     if (path) return json({ error: "Not found" }, 404);

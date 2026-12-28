@@ -44,6 +44,7 @@ test('an agent finds out how to sign in, and registers', async () => {
   assert.equal(resource.resource, MCP);
   auth = await (await fetch(`${resource.authorization_servers[0]}/.well-known/openid-configuration`)).json();
   assert.equal(auth.issuer, resource.authorization_servers[0]);
+  for (const k of ['jwks_uri', 'subject_types_supported', 'id_token_signing_alg_values_supported']) assert.ok(auth[k], `${k}, which clients require at this address`);
   const reg = (uris) => fetch(auth.registration_endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude <b>', redirect_uris: uris }) });
   for (const bad of ['javascript:alert(1)', 'http://evil.example/', 'http://localhost.evil.example/', 'data:text/html,x']) assert.equal((await reg([bad])).status, 400, bad);
   client = await (await reg([CALLBACK, 'http://localhost/callback'])).json();

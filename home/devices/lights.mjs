@@ -45,14 +45,16 @@ async function find() {
   const found = new Map(), request = JSON.stringify({ msg: { cmd: 'scan', data: { account_topic: 'reserve' } } });
   await exchange(SCAN_MS, (socket) => {
     const ask = () => { try { socket.send(request, SCAN[1], SCAN[0]); } catch { /* finished */ } };
-    ask(); setTimeout(ask, SCAN_MS / 3);
+    for (const ms of [0, 250, 500, 800]) setTimeout(ask, ms); // bulbs miss some
   }, (cmd, data, from, socket) => {
     if (cmd === 'scan' && data.device && data.ip) {
       if (!found.has(data.ip)) send(socket, data.ip, 'devStatus');
       found.set(data.ip, { ...found.get(data.ip), device: data.device, ip: data.ip });
     } else if (cmd === 'devStatus' && found.has(from)) found.get(from).state = stateOf(data);
   });
-  kept = { at: Date.now(), bulbs: [...found.values()] };
+  // A bulb that missed this scan but answered lately is still there.
+  const missed = (kept?.bulbs ?? []).filter((b) => !found.has(b.ip) && Date.now() - b.at < 10 * 60_000);
+  kept = { at: Date.now(), bulbs: [...[...found.values()].map((b) => ({ ...b, at: Date.now() })), ...missed] };
   return kept.bulbs;
 }
 
@@ -77,7 +79,7 @@ async function set(light, cmd, data) {
     for (const ms of [200, 450]) setTimeout(() => ask(socket), ms);
   }, (c, d, from) => {
     const b = targets.find((x) => x.ip === from);
-    if (c === 'devStatus' && b) { b.state = stateOf(d); seen.add(from); }
+    if (c === 'devStatus' && b) { b.state = stateOf(d); b.at = Date.now(); seen.add(from); }
   }, () => seen.size === targets.length);
   return { lights: lights(bulbs) };
 }

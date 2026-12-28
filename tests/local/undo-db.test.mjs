@@ -106,7 +106,7 @@ test('apps: deleting, code and settings', async () => {
   const back = await app(sam, id);
   assert.deepEqual({ ...back, updated_at: 0 }, { ...(await app(alex, id)), updated_at: 0 });
   assert.deepEqual([back.code, back.versions, back.reads, back.group, back.owner], ['one', 3, ['alex.places'], trip, 'alex']);
-  assert.equal((await q(`select gui_id from app.files where path = 'alex/p.jpg'`))[0].gui_id, id);
+  assert.equal((await q(`select gui_id from app.gui_files where path = 'alex/p.jpg'`))[0].gui_id, id);
   assert.equal((await as(sam)('update_gui_code', { id, code: 'four' })).version, 4);
   await as(alex)('delete_gui', { id });
 });

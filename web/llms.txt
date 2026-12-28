@@ -136,7 +136,7 @@ Then make the change, and mark each note you dealt with by setting `done` to `tr
 
 ## 5. Files (images and other large data)
 
-Store files in Potluck's private file storage, not in tables. Every path starts with its owner's username (`will/taiwan/101.jpg`). A file belongs to a group: files a page uploads go into the page's group, and a page can only read files of its own group. A member can write and delete only files in their own folder. When you upload files for a page, pass its id as `gui`; without it they are private to the person and the page can't show them. Files are private: you show one through a signed link that lasts 24 hours, so store the path, never the link. Max 50 MB per file.
+Store files in Potluck's private file storage, not in tables. Every path starts with its owner's username (`will/taiwan/101.jpg`). A file belongs to a group: files a page uploads go into the page's group. A page can read the files of its own group, and several pages can use the same file. To let a page use a stored file from another group, call `link_files`; the person then allows it on the page. A member can write and delete only files in their own folder. When you upload files for a page, pass its id as `gui`; without it they are private to the person and the page can't show them. Files are private: you show one through a signed link that lasts 24 hours, so store the path, never the link. Max 50 MB per file.
 
 In a page:
 
@@ -194,6 +194,8 @@ Edits and deletes of rows, new app code and settings, deleted apps, tables, colu
 | `row_history` | `table_name`, `id`, `max_versions?` (default 50) | `[{version, op, changed_by, changed_at, row}]`, newest first: the row before each edit (`op: 'update'`) or delete |
 | `restore_row` | `table_name`, `version` (from `row_history`) | the row, edited back (or added back with its old id if it was deleted) |
 | `recent_changes` | `max_changes?` (default 50) | `[{at, by, agent, what, undo: {fn, args}}]`, newest first: what can still be undone, and the call that does it |
+| `link_files` | `id` (the page), `paths` | `{id, waiting_for_approval?}` |
+| `move_preview` | `id` | `{tables, files, shared: [{app, tables, files}]}`: what moving the page to another group takes along, and which other pages in the group use some of it |
 | `undo_change` | `change` (from `recent_changes`) | `{undone, note?}` |
 | `undo_rows` | `table_name`, `since`, `until?`, `username?` | `{restored, skipped}`: puts back every row edited or deleted in that time (by that member) |
 | `query` | `sql` (one read-only `SELECT`; use `owner.table` names), `gui?` (see only what that page may) | array of rows |

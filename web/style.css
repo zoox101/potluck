@@ -180,6 +180,8 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .members li { display: flex; align-items: center; justify-content: space-between; min-height: 40px; }
 .offer { margin-bottom: 14px; }
 .share-panel label { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.share-panel label.check { justify-content: flex-start; align-items: flex-start; }
+.share-panel label[hidden] { display: none; }
 .share-panel select, #groups select { min-width: 0; max-width: 100%; min-height: 40px; font: inherit; font-size: 16px; }
 .app-card .by .ico { width: 12px; height: 12px; vertical-align: -1px; }
 #asks { flex: none; margin: 10px; }

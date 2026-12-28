@@ -112,7 +112,7 @@ test('tables in the app\'s own group work at once; one from another group waits 
   await assert.rejects(bot('approve_app', { id: two.id, tables: ['alex.places'] }), /Only a person can/);
   await assert.rejects(as(sam)('approve_app', { id: two.id, tables: ['alex.places'] }), /not found/);
   const ok = await as(alex)('approve_app', { id: two.id, tables: ['alex.places'] });
-  assert.deepEqual([ok.reads, ok.asks], [['alex.fresh', 'alex.places'], { tables: [] }]);
+  assert.deepEqual([ok.reads, ok.asks], [['alex.fresh', 'alex.places'], { files: [], tables: [] }]);
   await bot('update_gui_metadata', { id: one.id, reads: ['alex.fresh', 'alex.places'] });
   const no = await as(alex)('approve_app', { id: one.id, tables: ['alex.places'], allow: false });
   assert.deepEqual([no.reads, no.asks.tables], [['alex.fresh'], []]);
@@ -231,4 +231,66 @@ test('removing someone from Potluck leaves their groups to the others', async ()
   const d = await me(jo);
   assert.equal(d.groups.find((x) => x.id === g).owner, 'jo');
   assert.ok(!d.tables.some((t) => t.table === 'kim.stuff'));
+});
+
+test('two apps share files as they share tables: linking, moving, borrowing, undo', async () => {
+  const sue = await db.addMember('sue'), tom = await db.addMember('tom'), jon = await db.addMember('jon');
+  const both = await as(sue)('create_group', { name: 'Both' });
+  for (const username of ['tom', 'jon']) await as(sue)('add_to_group', { group_id: both, username });
+  const mine = (await as(sue)('describe')).groups.find((g) => g.personal).id;
+  const make = async (name) => (await as(sue)('create_gui', { name, code: 'x', group_id: both })).id;
+  const album = await make('Album'), map = await make('Map');
+  const pics = ['sue/pics/1.jpg', 'sue/pics/2.jpg'];
+  for (const path of [...pics, 'sue/pics/own.jpg']) await as(sue)('register_file', { path, gui: album });
+  const can = async (who, gui) => Object.keys(await as(who)('allowed_files', { paths: pics, gui })).length;
+  const group = async (path) => (await db.pool.query('select group_id from app.files where path = $1', [path])).rows[0].group_id;
+  const undoLast = async () => { const c = (await as(sue)('recent_changes', {}))[0]; await as(sue)(c.undo.fn, c.undo.args); return c.what; };
+
+  // Opening a file links it; a listing alone doesn't.
+  await as(tom)('allowed_files', { paths: pics, gui: map });
+  assert.deepEqual((await as(sue)('move_preview', { id: album })).shared, []);
+  await as(tom)('open_files', { paths: pics, gui: map });
+  await as(tom)('open_files', { paths: pics, gui: map });
+  assert.deepEqual(await as(sue)('move_preview', { id: album }), { tables: [], files: 3, shared: [{ app: 'Map', tables: [], files: 2 }] });
+
+  // Leaving the shared ones behind: both apps go on working.
+  await as(sue)('move_app', { id: album, group_id: mine, shared: false });
+  assert.deepEqual([await group(pics[0]), await group('sue/pics/own.jpg')], [both, mine]);
+  assert.deepEqual([await can(sue, album), await can(tom, map), await can(tom, album)], [2, 2, 0]);
+  assert.deepEqual((await as(sue)('describe')).guis.find((g) => g.id === album).borrows, pics);
+  await undoLast();
+  assert.deepEqual([await group(pics[0]), await group('sue/pics/own.jpg'), await can(tom, album)], [both, both, 2]);
+
+  // Taking them along: the other app keeps them only for people who can see them.
+  await as(sue)('move_app', { id: album, group_id: mine });
+  assert.deepEqual([await group(pics[0]), await can(sue, map), await can(tom, map)], [mine, 2, 0]);
+  // Someone who can't see them changes that app: it needs asking again, by folder.
+  await as(tom)('update_gui_code', { id: map, code: 'y' });
+  assert.equal(await can(sue, map), 0);
+  assert.deepEqual((await as(tom)('describe')).guis.find((g) => g.id === map).asks.files, [], 'tom isn\'t told');
+  assert.deepEqual((await as(sue)('describe')).guis.find((g) => g.id === map).asks.files, [{ folder: 'sue/pics', files: 2, group: mine }]);
+  await as(tom)('approve_app', { id: map, folders: ['sue/pics'] });
+  assert.equal(await can(sue, map), 0, 'tom can\'t allow what he can\'t see');
+  await as(sue)('approve_app', { id: map, folders: ['sue/pics'] });
+  assert.equal(await can(sue, map), 2);
+  await as(sue)('undo_change', { change: (await as(sue)('recent_changes', {})).find((c) => /Moved Album/.test(c.what)).undo.args.change });
+  assert.equal(await can(jon, map), 2);
+
+  // Asking for a file of another group waits; nobody can link one they can't see.
+  await as(sue)('register_file', { path: 'sue/secret.txt' });
+  await assert.rejects(as(tom)('link_files', { id: map, paths: ['sue/secret.txt'] }), /File not found/);
+  assert.deepEqual((await as(sue)('link_files', { id: map, paths: ['sue/secret.txt'] })).waiting_for_approval, ['files in sue']);
+  assert.deepEqual(await as(sue)('open_files', { paths: ['sue/secret.txt'], gui: map }), {});
+  await as(sue)('approve_app', { id: map, folders: ['sue'], allow: false });
+  assert.deepEqual((await as(sue)('describe')).guis.find((g) => g.id === map).asks.files, []);
+
+  // Deleting a file or an app, and undoing it, brings every link back.
+  const links = async () => (await db.pool.query('select gui_id, path, approved from app.gui_files where gui_id = any($1) order by 1, 2', [[album, map]])).rows, before = await links();
+  const change = await as(sue)('file_set_aside', { path: pics[0], trash: 'sue/.trash/1/pics/1.jpg', removed: true });
+  assert.equal((await links()).length, before.length - 2);
+  await as(sue)('file_restored', { change });
+  assert.deepEqual(await links(), before);
+  await as(sue)('delete_gui', { id: map });
+  assert.equal(await undoLast(), 'Deleted the app Map');
+  assert.deepEqual(await links(), before);
 });

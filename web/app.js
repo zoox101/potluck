@@ -913,20 +913,20 @@ async function parallel(items, n, fn) {
   const queue = [...items];
   await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
 }
-// Each kept file is marked with its group. An app gets only files of its own group, also offline.
+// Each kept file is marked with its group. An app gets only files of its own group, or that it was allowed, also offline.
 const GROUP = 'X-Potluck-Group';
 const keepFile = async (path, blob, group) => (await fileCache()).put(fileKey(path),
   new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream', [GROUP]: group ?? '' } }));
 async function keptFile(cache, path, id) {
   const hit = await cache.match(fileKey(path));
   if (!hit) return null;
-  const group = guiInfo(store, id)?.group;
-  return !group || hit.headers.get(GROUP) === group ? hit : null;
+  const app = guiInfo(store, id);
+  return !app?.group || hit.headers.get(GROUP) === app.group || app.borrows?.includes(path) ? hit : null;
 }
 // Signed links for the files this app may read: [{path, signedUrl, group}], signedUrl null for any it may not.
 async function signFiles(paths, id) {
   let allowed;
-  try { allowed = await rpc('allowed_files', { paths, gui: id }); } catch (err) { return { error: err }; }
+  try { allowed = await rpc('open_files', { paths, gui: id }); } catch (err) { return { error: err }; }
   const mine = paths.filter((p) => p in allowed);
   const { data, error } = mine.length ? await files().createSignedUrls(mine, FILE_LINK_SECONDS) : { data: [] };
   if (error) return { error };
@@ -1234,24 +1234,37 @@ function drawSharePanel(panel, id) {
     <strong>${group.personal ? 'Only you can see this app' : `Shared with ${esc(group.name)}`}</strong>
     ${group.personal ? '' : `<span class="muted">${esc(people(group.members) || 'Nobody else is in this group yet')}</span>`}
     ${mine ? `<label>Move to <select id="moveto"><option value="">Choose a group…</option>${info.groups.filter((x) => x.id !== group.id).map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+      <label class="check" id="sharedrow" hidden><input type="checkbox" id="takeshared" checked> <span></span></label>
       ${info.groups.length < 2 ? '<span class="muted">Make a group in <a href="#/settings">Settings</a> to share it.</span>' : ''}` : `<span class="muted">Only ${esc(g.owner)} can move it.</span>`}
     ${others.length ? `<label>Give a copy to <select id="copyto"><option value="">Choose someone…</option>${others.map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>
       <span class="muted">A copy has its own empty data.</span>` : ''}
     <span class="muted">Uses ${esc(g.reads.map(tableTitle).join(', ') || 'no data')}.</span>`;
+  // What it shares with apps that would stay behind, and whether to take that along.
+  const preview = mine ? rpc('move_preview', { id }) : null;
+  const count = (n) => `${n.toLocaleString()} file${n === 1 ? '' : 's'}`;
+  const things = (tables, n) => [...tables.map(tableTitle), ...(n ? [count(n)] : [])].join(', ');
+  preview?.then((p) => {
+    if (!p.shared.length) return;
+    panel.querySelector('#sharedrow span').textContent = `Take along what other apps use too: ${p.shared.map((x) => `${things(x.tables, x.files)} (${x.app})`).join('; ')}`;
+    panel.querySelector('#sharedrow').hidden = false;
+  }).catch(() => {}); // offline: moving says so
   const pick = (sel, fn) => { const el = panel.querySelector(sel); if (el) el.onchange = act(async () => { const v = el.value; el.value = ''; if (v) await fn(v); }); };
   pick('#moveto', async (to) => {
     const target = info.groups.find((x) => x.id === to);
-    const inOld = g.reads.filter((t) => info.tables.find((x) => x.table === t)?.group === g.group);
-    const moves = inOld.filter((t) => t.startsWith(`${info.me}.`)), stays = g.reads.filter((t) => !moves.includes(t) && info.tables.find((x) => x.table === t)?.group !== to);
-    const alsoIn = info.guis.filter((x) => x.id !== id && x.group === g.group && x.reads.some((t) => moves.includes(t))).map((x) => x.name);
+    const p = await preview.catch(() => rpc('move_preview', { id })), take = panel.querySelector('#takeshared').checked;
+    const moves = p.tables.filter((t) => take || !p.shared.some((x) => x.tables.includes(t))), stays = g.reads.filter((t) => !p.tables.includes(t) && info.tables.find((x) => x.table === t)?.group !== to);
     const lost = group.members.filter((n) => !target.members.includes(n));
     const who = people(target.members);
-    const lines = [who ? `${who} will see this app${moves.length ? ` and everything in: ${moves.map(tableTitle).join(', ')}` : ''}.` : 'Only you will see it.'];
+    const lines = [who ? `${who} will see this app${moves.length ? ` and everything in: ${moves.map(tableTitle).join(', ')}` : ''}${p.files ? ', with its files' : ''}.` : 'Only you will see it.'];
     if (lost.length) lines.push(`${people(lost) || 'Others'} will lose it.`);
     if (stays.length) lines.push(`Not moved: ${stays.map(tableTitle).join(', ')}. Only people who already see that data will see it in the app.`);
-    if (alsoIn.length) lines.push(`The same data is used by ${alsoIn.join(', ')}, which stay${alsoIn.length === 1 ? 's' : ''} in ${group.name}.`);
+    if (p.shared.length) {
+      const apps = p.shared.map((x) => `${x.app} (${things(x.tables, x.files)})`).join(', '), stay = p.shared.length === 1 ? 'stays' : 'stay';
+      lines.push(take ? `Other apps use some of this too, and ${stay} in ${group.name}: ${apps}. It will stop working there for anyone who isn't in ${target.name}.`
+        : `Left in ${group.name}, because other apps there use it: ${apps}. Only people in ${group.name} will see it in this app.`);
+    }
     if (!confirm(`Move ${g.name} to ${target.name}?\n\n${lines.join('\n\n')}`)) return;
-    await online('move_app', { id, group_id: to, tables: moves });
+    await online('move_app', { id, group_id: to, shared: take });
     panel.hidden = true;
     toast(`Moved to ${target.name}`, 2500);
     render();
@@ -1266,16 +1279,16 @@ function drawSharePanel(panel, id) {
 // What the open app asks for, above it, until someone answers.
 function drawAsks(id) {
   document.getElementById('asks')?.remove();
-  const g = info?.guis.find((x) => x.id === id), tables = g?.asks?.tables ?? [];
-  if (!tables.length) return;
+  const g = info?.guis.find((x) => x.id === id), tables = g?.asks?.tables ?? [], folders = g?.asks?.files ?? [];
+  if (!tables.length && !folders.length) return;
   const from = (t) => { const x = groupOf({ group: info.tables.find((y) => y.table === t)?.group }); return x ? ` in ${x.name}` : ''; };
   const box = Object.assign(document.createElement('div'), { id: 'asks', className: 'card' });
   box.innerHTML = `<strong>${esc(g.name)} asks to use</strong>
-    <ul>${tables.map((t) => `<li>Your data: ${esc(tableTitle(t))}${esc(from(t))}</li>`).join('')}</ul>
+    <ul>${tables.map((t) => `<li>Your data: ${esc(tableTitle(t))}${esc(from(t))}</li>`).join('')}${folders.map((f) => `<li>Your files: ${f.files.toLocaleString()} in ${esc(f.folder)}${esc(groupOf(f) ? ` in ${groupOf(f).name}` : '')}</li>`).join('')}</ul>
     <span class="muted">People who can edit this app could use it to see that data.</span>
     <div class="row"><button class="primary" id="allow">Allow</button><button id="refuse">Don't allow</button></div>`;
   main.prepend(box);
-  const answer = (allow) => act(async () => { await online('approve_app', { id, tables, allow }); render(); });
+  const answer = (allow) => act(async () => { await online('approve_app', { id, tables, folders: folders.map((f) => f.folder), allow }); render(); });
   box.querySelector('#allow').onclick = answer(true);
   box.querySelector('#refuse').onclick = answer(false);
 }

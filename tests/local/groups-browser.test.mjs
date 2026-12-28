@@ -207,3 +207,33 @@ test('undo: a deleted table and app, and a replaced and a deleted file, come bac
   await show(a, id);
   assert.equal(await read(), 'one');
 });
+
+test('moving an app whose files another app uses: a warning, and the choice to leave them', async () => {
+  const make = async (name) => (await as(alex)('create_gui', { name, code: PAGE(name), group_id: family })).id;
+  const album = await make('Album'), map = await make('Mapper');
+  await sync(a);
+  const read = () => frame(a).evaluate(async () => { const r = (await db.call('file_urls', { paths: ['alex/pics/1.txt'] }))['alex/pics/1.txt']; return r instanceof Blob ? r.text() : r.error; });
+  await show(a, album);
+  await frame(a).evaluate(() => db.upload('pics/1.txt', new Blob(['pic'])));
+  await frame(a).evaluate(() => db.upload('pics/own.txt', new Blob(['own'])));
+  await a.evaluate(async (uid) => caches.delete(`potluck-files2-${uid}`), alex.id); // so that the other app fetches it
+  await show(a, map);
+  assert.equal(await read(), 'pic');
+  await show(a, album);
+  await a.click('#share');
+  await a.locator('#sharedrow').waitFor();
+  assert.match(await a.locator('#sharedrow').textContent(), /1 file \(Mapper\)/);
+  await shot(a, '8-shared-files');
+  await a.uncheck('#takeshared');
+  let asked; a.once('dialog', (d) => { asked = d.message(); d.accept(); });
+  await a.selectOption('#moveto', { label: 'Just me' });
+  await a.locator('.toast', { hasText: 'Moved to' }).waitFor();
+  assert.match(asked, /Left in Family.*Mapper \(1 file\)/s);
+  await sync(a);
+  await show(a, album);
+  assert.equal(await read(), 'pic', 'still its own to use');
+  servers.stored.delete('alex/pics/1.txt');
+  assert.equal(await read(), 'pic', 'and from the device');
+  await show(a, map);
+  assert.equal(await read(), 'pic');
+});

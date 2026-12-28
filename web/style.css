@@ -189,8 +189,3 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .app-card .by .ico { width: 12px; height: 12px; vertical-align: -1px; }
 #asks { flex: none; margin: 10px; }
 #asks ul { margin: 0; padding-left: 20px; }
-#leaving { max-width: min(420px, calc(100vw - 32px)); color: var(--text); }
-#leaving:not([open]) { display: none; }
-#leaving::backdrop { background: rgba(0, 0, 0, .35); }
-#leaving .address { overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
-a.button { display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 6px; background: var(--accent); color: #fff; text-decoration: none; }

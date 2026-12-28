@@ -29,7 +29,6 @@ const code = await readFile(new URL('../examples/trip-places.html', import.meta.
 const gui = await alex('create_gui', {
   name: 'Trip Places', code, description: 'Places to visit, with votes from everyone.', reads: ['demo_alex.places', 'demo_sam.votes'], group_id,
 });
-await alex('approve_app', { id: gui.id, tables: ['demo_sam.votes'] });
 await jo('fork_gui', { id: gui.id, name: 'Trip Places (Jo)' });
 
 console.log(`Seeded ${names.join(', ')}, and their tables and apps.`);

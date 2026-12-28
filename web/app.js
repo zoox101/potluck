@@ -564,14 +564,14 @@ async function renderGui(id, turn, path) {
   main.className = 'full';
   main.innerHTML = '';
   const frame = document.createElement('iframe');
-  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-top-navigation-by-user-activation');
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-top-navigation-by-user-activation');
   frame.title = meta.name;
   main.append(frame);
   const unbridge = bridge(frame, id);
   const unwatch = watchAppVersion(id, gui.version);
   const unfeedback = watchFeedback(id, gui.version);
   cleanup = () => { unbridge(); unwatch(); unfeedback(); document.title = 'Potluck'; };
-  frame.srcdoc = withSdk(gui.doc, path, listed?.sites ?? gui.sites ?? []);
+  frame.srcdoc = withSdk(gui.doc, path);
   drawAsks(id);
 }
 
@@ -622,46 +622,12 @@ function drawShellVersion() {
   else setVersionState(checked());
 }
 
-// The app's page with, before anything of its own: a policy naming the websites it may contact, and the SDK.
-// Well-known libraries' CDNs are open to every app, for scripts and styles only.
-const CDNS = 'https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com https://esm.sh https://fonts.googleapis.com https://fonts.gstatic.com';
-const SITE_RE = /^(https|wss):\/\/(\*\.)?[a-z0-9.-]+(:\d+)?$/;
-function policy(sites) {
-  const ok = sites.filter((x) => SITE_RE.test(x)).join(' ');
-  const files = `${SUPABASE_URL}/storage/v1/object/sign/files/`;
-  return [`default-src 'none'`, `script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data: blob: ${CDNS} ${ok}`,
-    `style-src 'unsafe-inline' data: blob: ${CDNS} ${ok}`, `font-src data: blob: ${CDNS} ${ok}`, `img-src data: blob: ${files} ${ok}`,
-    `media-src data: blob: ${files} ${ok}`, `connect-src data: blob: ${files} ${ok}`, `worker-src data: blob:`, `form-action 'none'`, `base-uri 'none'`].join('; ');
-}
-function withSdk(code, path, sites) {
+// Put the SDK first in <head> so GUI scripts can use `db` right away.
+function withSdk(code, path) {
   try { path = decodeURIComponent(path); } catch {}
   const shell = location.href.split('#')[0];
-  const first = `<meta http-equiv="Content-Security-Policy" content="${policy(sites)}">${SDK}<script>db.path = ${JSON.stringify(path).replace(/</g, '\\u003c')}; window.__potluckShell = ${JSON.stringify(shell).replace(/</g, '\\u003c')};</script>`;
-  // First of all, whatever the code starts with: a script ahead of the policy would run without it.
-  const doctype = /^(\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.test(code) ? '<!doctype html>' : '';
-  return doctype + first + code;
-}
-
-// A link or window.open to another website. Sites allowed for the app open at once; others ask first, showing
-// the whole address, since it can carry data out.
-function openExternal(s, id, href) {
-  let url; try { url = new URL(href); } catch { return; }
-  if (!/^(https?|mailto|tel|sms|geo|maps):$/.test(url.protocol)) return;
-  const allowed = (guiInfo(s, id)?.sites ?? []).some((x) => {
-    const host = x.replace(/^\w+:\/\//, '');
-    return url.protocol === 'https:' && (host.startsWith('*.') ? url.host.endsWith(host.slice(1)) : url.host === host);
-  });
-  const tab = allowed && window.open(url.href, '_blank');
-  if (tab) { tab.opener = null; return; }
-  document.getElementById('leaving')?.remove();
-  const box = Object.assign(document.createElement('dialog'), { id: 'leaving', className: 'card' });
-  box.innerHTML = `<strong>Open ${esc(url.host || url.protocol.slice(0, -1))}?</strong><span class="muted address">${esc(url.href)}</span>
-    <div class="row"><a class="button primary" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">Open</a><button id="stay">Stay here</button></div>`;
-  document.body.append(box);
-  box.onclose = () => box.remove();
-  box.querySelector('a').onclick = () => setTimeout(() => box.close(), 0);
-  box.querySelector('#stay').onclick = () => box.close();
-  box.showModal();
+  const sdk = `${SDK}<script>db.path = ${JSON.stringify(path).replace(/</g, '\\u003c')}; window.__potluckShell = ${JSON.stringify(shell).replace(/</g, '\\u003c')};</script>`;
+  return /<head[^>]*>/i.test(code) ? code.replace(/<head[^>]*>/i, (m) => m + sdk) : sdk + code;
 }
 
 // Links between apps. The tap in the app changes the address itself (see sdk.js), so the new history entry is the
@@ -718,7 +684,6 @@ function bridge(frame, id) {
     if (m.type === 'back') history.state?.linked ? history.back() : (location.hash = '#/');
     if (m.type === 'geo-watch') watchLocation(m.sub, !!m.precise);
     if (m.type === 'geo-stop') stopLocation(m.sub);
-    if (m.type === 'external') openExternal(s, id, String(m.url));
     if (m.type === 'subscribe' && mayUse(s, id, String(m.table))) {
       unsubs.push(s.subscribe(String(m.table), (payload) => send({ type: 'change', sub: m.sub, payload })));
       nudgeOnChange(s, String(m.table));
@@ -1226,7 +1191,7 @@ function drawSharePanel(panel, id) {
       ${info.groups.length < 2 ? '<span class="muted">Make a group in <a href="#/settings">Settings</a> to share it.</span>' : ''}` : `<span class="muted">Only ${esc(g.owner)} can move it.</span>`}
     ${others.length ? `<label>Give a copy to <select id="copyto"><option value="">Choose someone…</option>${others.map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>
       <span class="muted">A copy has its own empty data.</span>` : ''}
-    <span class="muted">Uses ${esc([...g.reads.map(tableTitle), ...(g.sites ?? []).map((x) => x.replace(/^\w+:\/\//, ''))].join(', ') || 'no data')}.</span>`;
+    <span class="muted">Uses ${esc(g.reads.map(tableTitle).join(', ') || 'no data')}.</span>`;
   const pick = (sel, fn) => { const el = panel.querySelector(sel); if (el) el.onchange = act(async () => { const v = el.value; el.value = ''; if (v) await fn(v); }); };
   pick('#moveto', async (to) => {
     const target = info.groups.find((x) => x.id === to);
@@ -1255,16 +1220,16 @@ function drawSharePanel(panel, id) {
 // What the open app asks for, above it, until someone answers.
 function drawAsks(id) {
   document.getElementById('asks')?.remove();
-  const g = info?.guis.find((x) => x.id === id), tables = g?.asks?.tables ?? [], sites = g?.asks?.sites ?? [];
-  if (!tables.length && !sites.length) return;
+  const g = info?.guis.find((x) => x.id === id), tables = g?.asks?.tables ?? [];
+  if (!tables.length) return;
   const from = (t) => { const x = groupOf({ group: info.tables.find((y) => y.table === t)?.group }); return x ? ` in ${x.name}` : ''; };
   const box = Object.assign(document.createElement('div'), { id: 'asks', className: 'card' });
   box.innerHTML = `<strong>${esc(g.name)} asks to use</strong>
-    <ul>${tables.map((t) => `<li>Your data: ${esc(tableTitle(t))}${esc(from(t))}</li>`).join('')}${sites.map((x) => `<li>The website ${esc(x.replace(/^\w+:\/\//, ''))}</li>`).join('')}</ul>
-    ${sites.length ? '<span class="muted">It could send what it can read to that website.</span>' : ''}
+    <ul>${tables.map((t) => `<li>Your data: ${esc(tableTitle(t))}${esc(from(t))}</li>`).join('')}</ul>
+    <span class="muted">People who can edit this app could use it to see that data.</span>
     <div class="row"><button class="primary" id="allow">Allow</button><button id="refuse">Don't allow</button></div>`;
   main.prepend(box);
-  const answer = (allow) => act(async () => { await online('approve_app', { id, tables, sites, allow }); render(); });
+  const answer = (allow) => act(async () => { await online('approve_app', { id, tables, allow }); render(); });
   box.querySelector('#allow').onclick = answer(true);
   box.querySelector('#refuse').onclick = answer(false);
 }

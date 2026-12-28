@@ -35,11 +35,10 @@ test('everything goes into Ha Family, made by will, with every member', async ()
   assert.deepEqual(await as(kevin)('allowed_files', { paths: ['will/a.jpg'] }), { 'will/a.jpg': ha.id });
 });
 
-test('apps keep the tables and websites they use, including ones they never listed', async () => {
+test('apps keep the tables they use, including ones they never listed', async () => {
   const g = await as(kevin)('describe_gui', { id: map });
   assert.deepEqual(g.reads, ['will.places', 'will.plans']);
-  assert.deepEqual(g.sites, ['https://*.cdn.example.net', 'https://*.tile.example.org', 'https://api.example.com']);
-  assert.deepEqual(g.asks, { tables: [], sites: [] });
+  assert.deepEqual(g.asks, { tables: [] });
 });
 
 test('row rules survive: shared tables stay shared, others stay their owners\'', async () => {

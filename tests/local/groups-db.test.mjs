@@ -101,23 +101,33 @@ test('apps are private to their group, and any member of it can edit them', asyn
   await assert.rejects(as(sam)('move_app', { id, group_id: (await me(sam)).groups[0].id }), /not yours/);
 });
 
-test('a table made for the app is approved; any other waits for a person', async () => {
+test('tables in the app\'s own group work at once; one from another group waits for a person', async () => {
   const bot = agent(alexKey);
   await bot('create_table', { name: 'fresh', columns: [{ name: 'x', type: 'text' }] });
-  const one = await bot('create_gui', { name: 'One', code: code('alex.fresh'), reads: ['alex.fresh'] });
+  const one = await bot('create_gui', { name: 'One', code: code('alex.fresh'), reads: ['alex.fresh', 'alex.diary'] });
   assert.equal(one.waiting_for_approval, undefined);
-  const two = await bot('create_gui', { name: 'Two', code: code('alex.fresh'), reads: ['alex.fresh', 'alex.places'], sites: ['https://Tiles.example.com/x/y'] });
-  assert.deepEqual(two.waiting_for_approval, ['alex.fresh', 'alex.places', 'https://tiles.example.com']);
-  assert.deepEqual((await app(alex, two.id)).reads, []);
-  await assert.rejects(bot('approve_app', { id: two.id, tables: ['alex.fresh'] }), /Only a person can/);
-  await assert.rejects(as(sam)('approve_app', { id: two.id, tables: ['alex.fresh'] }), /not found/);
-  const ok = await as(alex)('approve_app', { id: two.id, tables: ['alex.fresh'], sites: ['https://tiles.example.com'] });
-  assert.deepEqual([ok.reads, ok.sites, ok.asks], [['alex.fresh'], ['https://tiles.example.com'], { tables: ['alex.places'], sites: [] }]);
-  const no = await as(alex)('approve_app', { id: two.id, tables: ['alex.places'], allow: false });
-  assert.deepEqual(no.asks.tables, []);
-  for (const bad of ["https://x.com; script-src *", "'self'", '*', 'https://*.com', 'data:', 'localhost', "https://a.com 'unsafe-inline'"]) {
-    await assert.rejects(bot('update_gui_metadata', { id: two.id, sites: [bad] }), /Invalid website/, bad);
-  }
+  const two = await bot('create_gui', { name: 'Two', code: code('alex.fresh'), reads: ['alex.fresh', 'alex.places'] });
+  assert.deepEqual(two.waiting_for_approval, ['alex.places']);
+  assert.deepEqual((await app(alex, two.id)).reads, ['alex.fresh']);
+  await assert.rejects(bot('approve_app', { id: two.id, tables: ['alex.places'] }), /Only a person can/);
+  await assert.rejects(as(sam)('approve_app', { id: two.id, tables: ['alex.places'] }), /not found/);
+  const ok = await as(alex)('approve_app', { id: two.id, tables: ['alex.places'] });
+  assert.deepEqual([ok.reads, ok.asks], [['alex.fresh', 'alex.places'], { tables: [] }]);
+  await bot('update_gui_metadata', { id: one.id, reads: ['alex.fresh', 'alex.places'] });
+  const no = await as(alex)('approve_app', { id: one.id, tables: ['alex.places'], allow: false });
+  assert.deepEqual([no.reads, no.asks.tables], [['alex.fresh'], []]);
+  // In a shared group, another member's table needs no approval either; a private one does.
+  const shared = await as(sam)('create_gui', { name: 'Ours', code: code('1'), reads: ['alex.places'], group_id: trip });
+  assert.equal(shared.waiting_for_approval, undefined);
+  await assert.rejects(as(sam)('update_gui_code', { id: shared.id, code: code('2'), reads: ['alex.diary'] }), /Unknown table/);
+  // Moving a table into the app's group settles what was waiting for it.
+  await bot('create_table', { name: 'later', columns: [{ name: 'x', type: 'text' }] });
+  assert.deepEqual((await as(alex)('update_gui_code', { id: shared.id, code: code('3'), reads: ['alex.places', 'alex.later'] })).waiting_for_approval, ['alex.later']);
+  await as(alex)('move_table', { table_name: 'alex.later', group_id: trip });
+  assert.deepEqual((await app(sam, shared.id)).reads, ['alex.later', 'alex.places']);
+  for (const id of [one.id, two.id]) await as(alex)('delete_gui', { id });
+  await as(sam)('delete_gui', { id: shared.id });
+  await as(alex)('drop_table', { table_name: 'alex.later' });
 });
 
 test('a borrowed table needs approving again after someone who can\'t see it changes the app', async () => {
@@ -169,8 +179,7 @@ test('a copy has its own empty tables, and nothing of the original', async () =>
   await as(alex)('create_table', { name: 'workouts', columns: [{ name: 'day', type: 'date', required: true }, { name: 'at', type: 'timestamptz' }] });
   await as(alex)('set_table_options', { table_name: 'alex.workouts', history: true, key: ['day'] });
   await as(alex)('insert_row', { table_name: 'alex.workouts', data: { day: '2026-12-01' } });
-  const src = await as(alex)('create_gui', { name: 'Workouts', code: code(`db.live({w:'alex.workouts'}); 'alex.workouts_old'`), reads: ['alex.workouts'], sites: ['https://x.example.com'] });
-  await as(alex)('approve_app', { id: src.id, sites: ['https://x.example.com'] });
+  const src = await as(alex)('create_gui', { name: 'Workouts', code: code(`db.live({w:'alex.workouts'}); 'alex.workouts_old'`), reads: ['alex.workouts'] });
   const offer = await as(alex)('offer_copy', { id: src.id, username: 'jo' });
   const [seen] = (await me(jo)).offers;
   assert.deepEqual([seen.app, seen.from], ['Workouts', 'alex']);
@@ -179,7 +188,7 @@ test('a copy has its own empty tables, and nothing of the original', async () =>
   assert.deepEqual(made.tables, ['jo.workouts']);
   const got = await as(jo)('get_gui', { id: made.id });
   assert.match(got.code, /'jo\.workouts'\}\); 'alex\.workouts_old'/);
-  assert.deepEqual([got.reads, got.sites, got.owner], [['jo.workouts'], ['https://x.example.com'], 'jo']);
+  assert.deepEqual([got.reads, got.owner], [['jo.workouts'], 'jo']);
   const t = (await me(jo)).tables.find((x) => x.table === 'jo.workouts');
   assert.deepEqual([t.history, t.key], [true, ['day']]);
   assert.deepEqual(await as(jo)('query', { sql: 'select * from jo.workouts' }), []);

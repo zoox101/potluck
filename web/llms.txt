@@ -38,15 +38,15 @@ Every page, table and file belongs to one group, and only that group's members c
 
 Sharing is the person's decision, so agent keys can't do it: moving existing pages or tables into a group with other people, adding people to groups, giving copies, and approving what a page may use are done on the site (the Sharing button on the page, or Groups in Settings). Tell the person exactly what to tap. Don't work around this by copying private data into a shared group.
 
-**A page reaches only what is approved for it.** List every table it reads or writes in `reads`, and every website it contacts (`fetch`, images, map tiles, WebSockets) in `sites`, e.g. `["https://api.example.com", "https://*.tile.openstreetmap.org"]`. A table you made for this page (yours, same group, used by no other page) works at once. Anything else waits: the reply has `waiting_for_approval`, and the person allows it when they open the page. Anything not listed fails.
+**A page reaches only the tables it lists.** List every table it reads or writes in `reads`; anything not listed fails. Tables in the page's own group work at once. A table from another group waits, because the page's other editors may not be allowed to see it: the reply has `waiting_for_approval`, and the person allows it when they open the page.
 
 ## 4. Add a page
 
-A page (a GUI) is one self-contained HTML document. Its code and its metadata (name, icon, visibility, ...) are changed separately: `create_gui` makes a page, `update_gui_code` saves new code as a new version, and `update_gui_metadata` changes the rest without a new version. The site renders it in a sandboxed iframe with a `db` object already defined, and that is the page's only way to reach data (no keys or URLs in page code). Scripts and styles from cdn.jsdelivr.net, cdnjs.cloudflare.com, unpkg.com, esm.sh and Google Fonts work without asking. Links to other websites open in a new tab (after a check with the viewer if the site isn't in `sites`); embedding other websites in an iframe doesn't work.
+A page (a GUI) is one self-contained HTML document. Its code and its metadata (name, icon, visibility, ...) are changed separately: `create_gui` makes a page, `update_gui_code` saves new code as a new version, and `update_gui_metadata` changes the rest without a new version. The site renders it in a sandboxed iframe with a `db` object already defined, and that is the page's only way to reach data (no keys or URLs in page code). External scripts, styles, images and APIs work; open links to other websites with `target="_blank"`. Never send the viewer's private data to other services unless the person asked for that.
 
 1. If the page needs its own data, `create_table` under your username (e.g. `{"name": "packing_list", "columns": [{"name": "item", "type": "text", "required": true}]}` creates `<me>.packing_list`).
 2. Write the HTML using `db`.
-3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, `sites` if it contacts other websites, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, and `waiting_for_approval` if the person has to allow something.
+3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, and `waiting_for_approval` if the person has to allow something.
 4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, `update_gui_code` with the `id` and the full new `code`; to rename it, change its icon or its visibility, `update_gui_metadata`.
 
 Every page has a `visibility`: `starred` (listed first, with a star), `default`, or `hidden` (listed only to its owner, dimmed; direct links still work for its group). The site lists starred, then default, then hidden pages, alphabetically. Hiding is for trying a page out alone before others in the group see it in their lists; it is not access control. Any member of the group can change a page's visibility.
@@ -191,9 +191,9 @@ As an agent, `POST https://bigdxbidkpteoxtnvdtp.supabase.co/functions/v1/files` 
 | `query` | `sql` (one read-only `SELECT`; use `owner.table` names), `gui?` (see only what that page may) | array of rows |
 | `sync_pull` | `since` (a change number, 0 for all), `max_changes?` | `{seq, more, changes: [{t, id, row}], users}`: rows changed since then (`row` is null once deleted); used by the site to sync devices |
 | `sync_table` | `table_name`, `ids?` | `{seq, rows}`: every row of the table, or just those ids |
-| `create_gui` | `name`, `code`, `description?`, `reads?`, `sites?`, `icon?`, `color?`, `visibility?` (default `default`), `group_id?` (default "Just me") | `{id, version, waiting_for_approval?}` |
-| `update_gui_code` | `id`, `code`, `reads?`, `sites?` | `{id, version, waiting_for_approval?}` (the new version) |
-| `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `sites`, `icon`, `color`, `visibility` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
+| `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `visibility?` (default `default`), `group_id?` (default "Just me") | `{id, version, waiting_for_approval?}` |
+| `update_gui_code` | `id`, `code`, `reads?` | `{id, version, waiting_for_approval?}` (the new version) |
+| `update_gui_metadata` | `id`, any of `name`, `description`, `reads`, `icon`, `color`, `visibility` (omitted fields are kept; `''` clears `icon`/`color`) | the GUI's metadata |
 | `describe_gui` | `id` | the GUI's metadata (no code) |
 | `get_gui` | `id`, `version?` (default latest) | the GUI's metadata with that version's `code` and the version count |
 | `fork_gui` | `id`, `name?` | `{id, version, tables}` of your copy |

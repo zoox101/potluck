@@ -41,6 +41,12 @@ test('apps keep the tables they use, including ones they never listed', async ()
   assert.deepEqual(g.asks, { tables: [] });
 });
 
+test('hidden apps become ordinary ones, and nothing can be hidden any more', async () => {
+  assert.equal((await as(will)('describe_gui', { id: hidden })).visibility, 'default');
+  await assert.rejects(as(will)('update_gui_metadata', { id: hidden, visibility: 'hidden' }), /check constraint/);
+  assert.equal((await as(will)('update_gui_metadata', { id: hidden, visibility: 'starred' })).visibility, 'starred');
+});
+
 test('row rules survive: shared tables stay shared, others stay their owners\'', async () => {
   const id = async (t) => (await db.pool.query(`select id from ${t}`)).rows[0].id;
   await as(kevin)('update_row', { table_name: 'will.plans', id: await id('will.plans'), data: { name: 'K' } });

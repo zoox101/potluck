@@ -49,7 +49,7 @@ A page (a GUI) is one self-contained HTML document. Its code and its metadata (n
 3. `create_gui` with `name`, `code`, a one-line `description`, `reads` listing every table it uses, and an `icon` and `color` for the apps page and menu: `icon` is a Lucide icon name from https://lucide.dev/icons (e.g. `map`, `plane`, `list-checks`) and `color` a hex color like `#2f6fd6`. It returns `{id, version}`, and `waiting_for_approval` if the person has to allow something.
 4. Tell the user the page is at `https://zoox101.github.io/potluck/#/gui/<id>`. To change its code later, `update_gui_code` with the `id` and the full new `code`; to rename it, change its icon or its visibility, `update_gui_metadata`.
 
-Every page has a `visibility`: `starred` (listed first, with a star), `default`, or `hidden` (listed only to its owner, dimmed; direct links still work for its group). The site lists starred, then default, then hidden pages, alphabetically. Hiding is for trying a page out alone before others in the group see it in their lists; it is not access control. Any member of the group can change a page's visibility.
+Every page has a `visibility`: `default` or `starred` (listed first, with a star), which any member of its group can change. To try a page out before others see it, leave it in "Just me".
 
 The `db` object inside a page:
 

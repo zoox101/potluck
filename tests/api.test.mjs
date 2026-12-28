@@ -202,8 +202,6 @@ test('GUI metadata changes without new versions; omitted fields are kept; forks 
   g = await b('update_gui_metadata', { id: gui.id, name: 'Renamed', visibility: 'starred' });
   assert.deepEqual([g.name, g.icon, g.visibility, g.version, g.updated_by], ['Renamed', 'map-pin', 'starred', 2, `tb_${tag}`]);
   assert.equal((await a('get_gui', { id: gui.id })).versions, 2);
-  await b('update_gui_metadata', { id: gui.id, visibility: 'hidden' });
-  assert.equal((await a('describe')).guis.find((x) => x.id === gui.id).visibility, 'hidden');
 
   const fork = await b('fork_gui', { id: gui.id });
   const forked = await b('get_gui', { id: fork.id });
@@ -211,7 +209,7 @@ test('GUI metadata changes without new versions; omitted fields are kept; forks 
 
   await rejects(a('update_gui_metadata', { id: gui.id, icon: 'Not An Icon' }), /check constraint/);
   await rejects(a('update_gui_metadata', { id: gui.id, color: 'blue' }), /check constraint/);
-  await rejects(a('update_gui_metadata', { id: gui.id, visibility: 'secret' }), /check constraint/);
+  await rejects(a('update_gui_metadata', { id: gui.id, visibility: 'hidden' }), /check constraint/);
   await rejects(a('update_gui_metadata', { id: gui.id, name: '  ' }), /can't be empty/);
   g = await a('update_gui_metadata', { id: gui.id, icon: '', color: '' });
   assert.deepEqual([g.icon, g.color, g.name], [null, null, 'Renamed']);

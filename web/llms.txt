@@ -140,6 +140,7 @@ A plain link opens another page, and swiping back returns. Add a path to point a
 - `db.setPath('day-3')` updates the page's own address without reloading it, so coming back to the page (or copying its link) reopens the same place.
 - `db.back()` returns to the page that linked here, or to the apps list.
 - `db.leave(url)` goes on to an address outside Potluck (or another phone app's, such as `comgooglemapsurl://`) as soon as the page opens, for a page that is only a shortcut. It works once, and only when a tap opened the page, so also draw a link to it with `target="_top"`.
+- `db.save('doses.csv', rows)` gives the viewer a file: the share sheet on a phone (Save to Files, Mail, ...), a download on a computer. Call it from a tap. The data is a list of objects (for a `.csv` name, written as CSV with their keys as the header), a text, a `Blob` or an `ArrayBuffer`; any other object is saved as JSON. It resolves to `true`, or `false` if they closed it. Use it for every export: a page's frame can't download anything itself, and an `<a download>` to an `https:` address does nothing (fetch it, then save the `Blob`).
 
 ### Pages work offline
 
@@ -283,7 +284,7 @@ When Potluck itself is wrong (a function fails or does something other than this
 | `delete_connector` | `name` (owner only) | `name` |
 | `move_connector` | `name`, `group_id` (owner only; a shared group needs the person) | the connector |
 | `recent_calls` | `connector?`, `max_calls?` (default 50) | `[{at, connector, action, args, by, agent, gui, changes, status, error}]`, newest first; `args` only for calls that change something |
-| `recent_events` | `gui_id?`, `event?` (`open`, `left`, `tap`, `change`, `connector`, `error`), `since?`, `until?`, `max_events?` (default 100) | `[{at, event, what, gui, app, version, detail, ms, device, device_id, session}]`, newest first: what happened on the user's own devices. `detail.by` says what pressed a control (`touch`, `mouse`, `pen`, `keyboard`, or `code`: the page itself), `detail.tap` on a `connector` which tap it followed |
+| `recent_events` | `gui_id?`, `event?` (`open`, `left`, `tap`, `change`, `connector`, `save`, `error`), `since?`, `until?`, `max_events?` (default 100) | `[{at, event, what, gui, app, version, detail, ms, device, device_id, session}]`, newest first: what happened on the user's own devices. `detail.by` says what pressed a control (`touch`, `mouse`, `pen`, `keyboard`, or `code`: the page itself), `detail.tap` on a `connector` which tap it followed |
 | `create_gui` | `name`, `code`, `description?`, `reads?`, `icon?`, `color?`, `group_id?` (default "Just me") | `{id, version, waiting_for_approval?, fix?}` |
 | `update_gui_code` | `id`, `code`, `reads?` | `{id, version, waiting_for_approval?, fix?}` (the new version) |
 | `get_gui_lines` | `id`, `find?` (a text; shows the lines containing it, with `around?` lines on each side) or `from_line?`, `to_line?` (default the first 200) | `{version, lines, found?, code}`: numbered lines of the latest code |

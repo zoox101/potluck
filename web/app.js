@@ -945,7 +945,7 @@ function bridge(frame, id, on = {}) {
       try {
         if (m.method === 'rows') Object.values(m.args.wanted).forEach(([table]) => mustUse(s, id, table));
         if (opening && m.method === 'rows') { opening = false; s.used(id, Object.values(m.args.wanted).map(([table]) => table)); }
-        const data = m.method === 'offline' ? await offerDownload(id, m.args) : await (m.method === 'connect' ? recordCall(m.args || {}, () => handle(s, m.method, m.args || {}, id)) : handle(s, m.method, m.args || {}, id));
+        const data = m.method === 'offline' ? await offerDownload(id, m.args) : m.method === 'save' ? await saveFile(id, on.version, m.args) : await (m.method === 'connect' ? recordCall(m.args || {}, () => handle(s, m.method, m.args || {}, id)) : handle(s, m.method, m.args || {}, id));
         send({ type: 'reply', id: m.id, data });
       } catch (err) {
         send({ type: 'reply', id: m.id, error: err.message });
@@ -1005,6 +1005,40 @@ function bridge(frame, id, on = {}) {
   unsubs.push(s.onStatus((status) => send({ type: 'sync', status })));
   frame.addEventListener('load', () => send({ type: 'sync', status: s.status }));
   return () => { removeEventListener('message', onMessage); unsubs.forEach((u) => u()); };
+}
+
+// Gives the person a file an app made (db.save): the share sheet on a phone or tablet, a download on a computer. Only
+// with a tap: when the app's own tap is too long ago, or there was none, a button here asks for one.
+async function saveFile(id, version, { name, file }) {
+  if (!(file instanceof Blob)) throw new Error('db.save needs a name and the data');
+  const f = new File([file], String(name).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-').replace(/^\.+/, '').slice(-100) || 'file', { type: file.type || 'application/octet-stream' });
+  const share = /^(iPhone|iPad|Android)/.test(device) && navigator.canShare?.({ files: [f] });
+  const give = async () => {
+    if (share) return navigator.share({ files: [f] }).then(() => true, (err) => { if (err.name === 'AbortError') return false; throw err; });
+    // As plain bytes: a page an app made must never open as one of Potluck's own.
+    const url = URL.createObjectURL(new Blob([f], { type: 'application/octet-stream' }));
+    Object.assign(document.createElement('a'), { href: url, download: f.name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return true;
+  };
+  const done = (saved) => { if (saved) record('save', f.name, { gui: id, version }); return saved; };
+  if (navigator.userActivation?.isActive) {
+    try { return done(await give()); } catch (err) { if (err.name !== 'NotAllowedError') throw err; } // too long since the tap
+  }
+  document.querySelector('.save-file')?.close();
+  const box = Object.assign(document.createElement('dialog'), { className: 'card save-file' });
+  box.innerHTML = `<strong>Save ${esc(f.name)}?</strong><span class="muted">From ${esc(guiInfo(store, id)?.name ?? 'this app')}</span>
+    <div class="row"><button class="primary" data-save>${share ? 'Save or share' : 'Save'}</button><button data-no>Cancel</button></div>`;
+  document.body.append(box);
+  return new Promise((resolve, reject) => {
+    let saving = false;
+    const shut = () => { if (!saving) { resolve(false); box.remove(); } };
+    box.onclose = shut;
+    addEventListener('hashchange', () => box.close(), { once: true });
+    box.querySelector('[data-no]').onclick = () => box.close();
+    box.querySelector('[data-save]').onclick = () => { saving = true; give().then((ok) => resolve(done(ok)), reject).finally(() => box.remove()); };
+    box.showModal();
+  });
 }
 
 // An app reaches only the tables approved for it (`reads`), its own group's files, and its own metadata. Its
@@ -1602,6 +1636,7 @@ const EVENTS = {
   tap: (e) => `${e.detail?.by === 'code' ? 'The app itself pressed' : e.detail?.by === 'keyboard' ? 'Pressed (keyboard)' : 'Tapped'} “${e.what}”`,
   change: (e) => `Set “${e.what}” to ${e.detail?.to === true ? 'on' : e.detail?.to === false ? 'off' : e.detail?.to}`,
   connector: (e) => `Called ${e.what}${e.detail?.tap ? ` after “${e.detail.tap}”` : ', not after a tap'}${e.detail?.error ? `: ${e.detail.error}` : ''}`,
+  save: (e) => `Saved ${e.what}`,
   error: (e) => `Error: ${e.what}`,
 };
 async function renderActivity(show = 10) {

@@ -254,3 +254,7 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .keyform label { display: grid; gap: 6px; }
 .keyform input { font: inherit; font-size: 16px; padding: 8px; width: 100%; box-sizing: border-box; }
 #connectors details ul { margin: 6px 0 0; padding-left: 20px; }
+
+.save-file { max-width: min(360px, calc(100vw - 32px)); color: inherit; }
+.save-file[open] { display: grid; gap: 12px; }
+.save-file::backdrop { background: rgb(0 0 0 / 0.4); }

@@ -83,6 +83,28 @@ export const SDK = `<script>
     parent.postMessage({ type: 'open', hash }, '*');
     if (window.__potluckShell) try { window.open(window.__potluckShell + hash, '_top'); } catch {}
   });
+  // Give the person a file: db.save('doses.csv', rows). data is a list of objects (as CSV), a text, a Blob or an
+  // ArrayBuffer; any other object is saved as JSON. The shell saves or shares it, since a sandboxed frame can't.
+  const csv = (rows) => {
+    const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+    const cell = (v) => { const t = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); return /[",\\r\\n]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t; };
+    return '\\ufeff' + [keys, ...rows.map((r) => keys.map((k) => r[k]))].map((line) => line.map(cell).join(',')).join('\\r\\n') + '\\r\\n';
+  };
+  const save = (name, data, type) => {
+    const list = /\\.csv$/i.test(name) && Array.isArray(data);
+    const file = data instanceof Blob ? data : data instanceof ArrayBuffer || ArrayBuffer.isView(data) || typeof data === 'string' ? new Blob([data], { type })
+      : new Blob([list ? csv(data) : JSON.stringify(data, null, 2)], { type: type || (list ? 'text/csv' : 'application/json') });
+    return call('save', { name: String(name), file });
+  };
+  // The usual way to save a file, a download link to a blob: or data: address, goes the same way.
+  const saveLink = (a) => {
+    if (!a?.hasAttribute('download') || !/^(blob|data):/.test(a.href)) return false;
+    fetch(a.href).then((r) => r.blob()).then((b) => save(a.download || 'file', b)).catch(failed);
+    return true;
+  };
+  addEventListener('click', (e) => { if (!e.defaultPrevented && saveLink(e.target.closest?.('a[download]'))) e.preventDefault(); });
+  const press = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { if (this.isConnected || !saveLink(this)) press.call(this); };
   // Tell the shell when the page has drawn its content, then how that went (see renderGui and reportApp).
   let drawn = false, error = null;
   (${watchTaps})((event, what, detail) => parent.postMessage({ type: 'event', event, what, detail }, '*'));
@@ -118,6 +140,7 @@ export const SDK = `<script>
     // Go on to an address outside Potluck as soon as this app is opened. Works once, and only when a tap opened the
     // app, so always draw a link to the same address too.
     leave: (url) => parent.postMessage({ type: 'leave', url: String(url) }, '*'),
+    save, // resolves to true once saved or shared, false if the person closed it
     // Rows of a table from this device, at once: db.rows('will.places', {where: {city: 'Taipei'}, sort: '-id', limit: 20}).
     // {latest: 'key'} keeps the newest row per value, {startsWith: {key: 'vote:'}} those that start so, {columns: ['name']} only
     // those columns (and id). Every row has its owner's username as _by.

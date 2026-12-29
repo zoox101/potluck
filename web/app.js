@@ -962,12 +962,18 @@ function bridge(frame, id, on = {}) {
       nudgeOnChange(s, String(m.table));
     }
   };
-  // A connector call, with the tap it followed: nothing there means the app started it by itself.
+  // A connector call, with the tap it followed: nothing there means the app started it by itself. One that keeps asking
+  // by itself, as a remote does for the TV's volume, is noted once a minute, so it doesn't push out the rest.
+  const noted = new Map();
   const recordCall = async ({ connector, action, saved }, go) => {
     if (saved) return go();
     const began = Date.now();
     const after = tap && began - tap.at < 5000 ? { tap: tap.what, by: tap.by } : {};
-    const note = (error) => record('connector', `${connector} ${action}`, { gui: id, version: on.version, ms: Date.now() - began, detail: { ...after, ...(error ? { error: String(error.message).slice(0, 200) } : {}) } });
+    const note = (error) => {
+      const what = `${connector} ${action}`;
+      if (!after.tap && !error) { if (began - (noted.get(what) ?? 0) < 60_000) return; noted.set(what, began); }
+      record('connector', what, { gui: id, version: on.version, ms: Date.now() - began, detail: { ...after, ...(error ? { error: String(error.message).slice(0, 200) } : {}) } });
+    };
     try { const out = await go(); note(); return out; } catch (err) { note(err); throw err; }
   };
   // Location for the app: read here (a sandboxed frame can't ask for it), only while the page is on screen.

@@ -79,7 +79,7 @@ async function setAside(rpc: Rpc, path: string, how: "move" | "copy", removed: b
 
 async function handle(req: Request): Promise<unknown> {
   const rpc = caller(req);
-  const me: string | null = (await rpc("describe", {}))?.me;
+  const me: string | null = await rpc("whoami", {});
   if (!me) throw new Refusal("Unknown or revoked key, or not a member", 401);
   const body = await req.json().catch(() => { throw new Refusal("Body must be JSON"); });
   switch (body.action) {

@@ -243,6 +243,12 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .changes span { min-width: 0; overflow-wrap: anywhere; }
 .changes small { display: block; }
 .changes button { flex: none; min-height: 36px; }
+.bugs > li { align-items: flex-start; }
+.bugs details { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.bugs summary { cursor: pointer; }
+.bugs p { white-space: pre-wrap; margin: 8px 0; }
+.bugs details ul { margin: 4px 0 0; padding-left: 18px; }
+.bugs details li { display: list-item; padding: 2px 0; border: 0; }
 
 .keyform { display: grid; gap: 8px; }
 .keyform label { display: grid; gap: 6px; }

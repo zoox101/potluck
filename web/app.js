@@ -602,6 +602,11 @@ function renderSettings() {
         <div id="activity" class="card"><span class="muted">Loading…</span></div>
       </section>
       <section>
+        <div class="row"><h2 style="margin-right:auto">Bug reports</h2><button id="newbug">Report a bug</button></div>
+        <p class="muted" style="margin:0">Problems with Potluck itself, reported by agents or by you.</p>
+        <div id="bugs" class="card"><span class="muted">Loading…</span></div>
+      </section>
+      <section>
         <h2>Connectors</h2>
         <p class="muted" style="margin:0">How apps reach other services and things at home. Your agent adds them; you enter their keys here, never in a chat.</p>
         <div id="connectors" class="grid"></div>
@@ -635,6 +640,11 @@ function renderSettings() {
   main.querySelector('#newgroup').onclick = act(async () => {
     const name = prompt('Name the group (e.g. "Taiwan Trip")')?.trim();
     if (name) { await online('create_group', { name }); renderGroups(); }
+  });
+  renderBugs();
+  main.querySelector('#newbug').onclick = act(async () => {
+    const said = prompt('What went wrong?')?.trim();
+    if (said) { await online('report_bug', { title: said.split('\n')[0].slice(0, 100), details: said }); renderBugs(); }
   });
   renderKeys();
   main.querySelector('#newkey').onclick = act(async () => {
@@ -1608,6 +1618,24 @@ async function renderActivity(show = 10) {
   box.innerHTML = list.length ? `<ul class="changes">${list.slice(0, show).map((e) => `<li><span>${esc(EVENTS[e.event]?.(e) ?? e.event)}<small class="muted">${esc([e.app ?? (e.gui ? 'A deleted app' : 'Potluck'), when(e.at), e.device].filter(Boolean).join(' · '))}</small></span></li>`).join('')}</ul>
     ${list.length > show ? '<div class="row"><button data-more>Show more</button></div>' : ''}` : '<span class="muted">Nothing yet.</span>';
   box.querySelector('[data-more]')?.addEventListener('click', () => renderActivity(show + 50));
+}
+
+async function renderBugs(status = 'open') {
+  const box = main.querySelector('#bugs');
+  if (!box) return;
+  let list;
+  try { list = await rpc('bug_reports', { status }); } catch (err) {
+    box.innerHTML = `<span class="muted">${isOffline(err) ? 'Bug reports need an internet connection.' : esc(err.message)}</span>`;
+    return;
+  }
+  const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  box.innerHTML = `${list.length ? `<ul class="changes bugs">${list.map((b) => `<li><details><summary>${esc(b.title)}<small class="muted">${esc([b.agent ? `${b.agent} for ${b.by}` : b.by, b.app, when(b.last_at), b.times > 1 && `${b.times} times`, b.status !== 'open' && b.status].filter(Boolean).join(' · '))}</small></summary>
+      <p>${esc(b.details)}</p>${b.note ? `<p><strong>Outcome:</strong> ${esc(b.note)}</p>` : ''}
+      ${b.errors ? `<small class="muted">Failed calls just before</small><ul>${b.errors.map((e) => `<li><code>${esc(e.what)}</code> ${esc(e.error)}</li>`).join('')}</ul>` : ''}</details>
+      <button data-bug="${b.id}" data-to="${b.status === 'open' ? 'fixed' : 'open'}">${b.status === 'open' ? 'Mark fixed' : 'Reopen'}</button></li>`).join('')}</ul>` : `<span class="muted">${status === 'open' ? 'None open.' : 'None yet.'}</span>`}
+    <div class="row"><button data-bugs="${status === 'open' ? 'all' : 'open'}">${status === 'open' ? 'Show closed' : 'Only open'}</button></div>`;
+  box.querySelector('[data-bugs]').onclick = (e) => renderBugs(e.currentTarget.dataset.bugs);
+  for (const b of box.querySelectorAll('[data-bug]')) b.onclick = act(async () => { await online('update_bug', { id: +b.dataset.bug, status: b.dataset.to }); renderBugs(status); });
 }
 
 function toggleSharePanel(e, id) {

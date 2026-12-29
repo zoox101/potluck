@@ -23,7 +23,7 @@ before(async () => {
   servers = await startServers(db, { apiPort: 54321, webPort: 8080, version: 'test1' });
   deno = spawn('deno', ['run', '--allow-net', '--allow-env', 'supabase/functions/mcp/index.ts'], { cwd: new URL('../..', import.meta.url).pathname, stdio: ['ignore', 'inherit', 'inherit'],
     env: { ...process.env, DENO_SERVE_ADDRESS: 'tcp:127.0.0.1:8011', SUPABASE_URL: 'http://127.0.0.1:54321', SUPABASE_ANON_KEY: 'anon', MCP_URL: MCP, MCP_SITE: `${servers.webUrl}/` } });
-  for (let i = 0; i < 100; i++) { try { await fetch(MCP); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
+  for (let i = 0; i < 600; i++) { try { await fetch(MCP); break; } catch { await new Promise((ok) => setTimeout(ok, 100)); } }
   browser = await chromium.launch(chromiumOptions);
   const context = await browser.newContext({ viewport: { width: 390, height: 800 } });
   page = await context.newPage();
@@ -150,6 +150,23 @@ test('building and changing an app with the tools', async () => {
   await assert.rejects(tool('call', { function: 'move_app', args: {} }), /no function/);
   await assert.rejects(tool('call', { function: 'redeem_connect_code' }), /no function/);
   assert.equal((await rpc('nope')).error.code, -32601);
+});
+
+test('an agent reports a bug with the call that failed, and the person sees and closes it', async () => {
+  await assert.rejects(tool('call', { function: 'update_row', args: { table_name: 'alex.chores', id: 'secret-value', data: {} } }));
+  const r = await tool('report_bug', { title: 'update_row <b>fails</b>', details: 'Called update_row.\nExpected it to work.' });
+  assert.deepEqual([r.status, r.times], ['open', 1]);
+  const errors = (await tool('call', { function: 'bug_reports' }))[0].errors;
+  assert.equal(errors.at(-1).what, 'call update_row');
+  await page.goto(`${servers.webUrl}/#/settings`);
+  const bug = page.locator('.bugs > li');
+  await bug.locator('summary', { hasText: 'update_row <b>fails</b>' }).click();
+  assert.match(await bug.textContent(), /for alex.*Expected it to work.*call update_row/s);
+  if (process.env.SHOTS) { await page.locator('#bugs').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.SHOTS}/bugs.png` }); }
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await bug.locator('button').click();
+  await page.waitForSelector('#bugs >> text=None open');
+  assert.equal((await tool('call', { function: 'bug_reports', args: { status: 'fixed' } })).length, 1);
 });
 
 test('it is listed in Settings, and disconnecting it there ends it', async () => {

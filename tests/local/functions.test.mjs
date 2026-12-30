@@ -245,6 +245,25 @@ test('one that never finishes is tried again, then turned off; two that wake eac
   assert.ok((await state(g.id, 'stuck')).hold_until > new Date());
 });
 
+test('one lost beside a runaway is tried alone, so only the runaway is turned off', async () => {
+  const g = await app(fn('fine', '') + fn('runaway', ''));
+  await sql(`update app.functions set turned_on = false where gui_id <> $1`, [g.id]);
+  await sql(`update app.runs set status = 'done' where status = 'running'`);
+  const claim = () => db.call('claim_run', {}, { service: true });
+  const pastTime = () => sql(`update app.runs set started_at = now() - interval '4 minutes' where status = 'running'`);
+  const due = () => sql(`update app.functions set last_start = null, retry_at = now() - interval '1 second' where retry_at is not null and gui_id = $1`, [g.id]);
+  assert.ok(await claim()); assert.ok(await claim(), 'at first both run together');
+  await pastTime(); await claim(); // both are lost
+  for (let i = 0; i < 12; i++) {
+    await sql('select app.give_up_runs()'); await due();
+    const c = await claim();
+    if (!c) break;
+    assert.equal(await claim(), null, 'nothing starts beside it');
+    if (c.name === 'fine') await db.call('finish_run', { run: c.run }, { service: true }); else await pastTime();
+  }
+  assert.deepEqual((await described(g.id)).map((f) => [f.name, f.on]), [['fine', true], ['runaway', false]]);
+});
+
 test('idle costs one look a minute, and a call only when something is due', async () => {
   assert.deepEqual(await sql('select schedule, command from cron.job'), [{ schedule: '* * * * *', command: 'select app.tick()' }]);
   await sql('update app.functions set changed_at = null, wake_at = null, retry_at = null; truncate net.calls');

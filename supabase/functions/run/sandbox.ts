@@ -13,17 +13,17 @@ const AT_ONCE = Number(Deno.env.get("RUN_AT_ONCE") ?? 3); // engines in one work
 const MAX_TEXT = 2_000_000, MAX_LOG = 50, MAX_LINE = 500;
 
 // What a function sees besides JavaScript itself. The engine has no Intl, so times in a place's zone come from the host.
-const PRELUDE = `(names, call, print, clock) => {
+const PRELUDE = `(names, call, print, clock, given) => {
   const { stringify, parse } = JSON, P = Promise;
   const text = (x) => typeof x === 'string' ? x : x instanceof Error ? String(x) : stringify(x) ?? String(x);
-  const api = {};
+  const api = parse(given);
   for (const name of names) {
     const [group, method] = name.split('.');
     (api[group] ??= {})[method] = (...args) => new P((ok, no) => call(name, stringify(args), (r) => ok(r === undefined ? undefined : parse(r)), (m) => no(new Error(m))));
   }
   globalThis.console = Object.fromEntries(['log', 'info', 'warn', 'error'].map((k) => [k, (...a) => print(a.map(text).join(' '))]));
   api.time = { in: (zone, at = Date.now()) => parse(clock(zone, +new Date(at))) };
-  for (const x of Object.values(api)) Object.freeze(x);
+  for (const x of Object.values(api)) if (typeof x === 'object') Object.freeze(x);
   return (f) => {
     if (typeof f !== 'function') throw new Error('A function must "export default" a function');
     return P.resolve(f(api)).then((v) => stringify(v));
@@ -38,12 +38,12 @@ export function wallClock(zone: string, at: number) {
 
 let running = 0;
 const queue: (() => void)[] = [];
-export async function run(code: string, host: Host, limits: Limits = {}): Promise<Outcome> {
+export async function run(code: string, host: Host, limits: Limits = {}, given: Record<string, unknown> = {}): Promise<Outcome> {
   if (running >= AT_ONCE) await new Promise<void>((ok) => queue.push(ok)); else running++;
-  try { return await runNow(code, host, limits); } finally { const next = queue.shift(); if (next) next(); else running--; }
+  try { return await runNow(code, host, limits, given); } finally { const next = queue.shift(); if (next) next(); else running--; }
 }
 
-async function runNow(code: string, host: Host, limits: Limits): Promise<Outcome> {
+async function runNow(code: string, host: Host, limits: Limits, given: Record<string, unknown>): Promise<Outcome> {
   const max = { ...DEFAULTS, ...limits }, log: string[] = [], began = Date.now();
   let cpu = 0, entered = 0, calls = 0, over = "", closed = false, wake = () => {};
   const module = await newQuickJSWASMModuleFromVariant(variant);
@@ -95,7 +95,7 @@ async function runNow(code: string, host: Host, limits: Limits): Promise<Outcome
     const start = inside(() => {
       const names = take(vm.evalCode(`(${JSON.stringify(Object.keys(host))})`));
       const setUp = take(vm.evalCode(`(${PRELUDE})`, "potluck.js"));
-      return take(vm.callFunction(setUp, vm.undefined, names, call, print, clock));
+      return take(vm.callFunction(setUp, vm.undefined, names, call, print, clock, vm.newString(JSON.stringify(given))));
     });
     const exported = inside(() => take(vm.evalCode(code, "function.js", { type: "module" })));
     const settled = (h: QuickJSHandle) => { const s = vm.getPromiseState(h); if (s.type === "rejected") throw new Error(said(s.error)); return s.type === "fulfilled" ? s.value : null; };

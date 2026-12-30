@@ -226,6 +226,36 @@ To add one, call `create_connector`:
 - A connector is in one group, like a table. Pages in that group use it at once; a page elsewhere asks the person first. Moving a page takes along the connectors it uses.
 - Connectors with a `home` run on someone's own computer, and what they do is set there. They work only while it is connected.
 
+## Functions that run by themselves
+
+When something should happen with nobody looking (at a time, or when data changes), give the app a function. It is written in the app's own code, runs in Potluck's cloud, and is saved, undone and copied with the app. Pages never run it.
+
+```html
+<script type="potluck/function" name="end-visits" data-watch="cat.visits">
+export default async ({ db, time, reason }) => {
+  const [visit] = await db.rows('cat.visits', { where: { active: true } });
+  if (!visit) return;                                            // nothing to do: it sleeps until cat.visits changes
+  const now = time.in('America/Los_Angeles');                    // {day: '2026-12-31', time: '06:30'}
+  if (`${now.day}T${now.time}` < visit.ends) return { wake: visit.ends, zone: 'America/Los_Angeles' }; // '2026-12-31T06:30'
+  await db.connect('will.garden', 'schedule', { schedule: visit.normal });
+  await db.update('cat.visits', visit.id, { active: false });
+};
+</script>
+```
+
+**It runs only when there is a reason to.** Decide what to do from the data each time, and return when to look again:
+
+- `data-watch="cat.visits, cat.guests"`: a change to one of these tables, by anyone, runs it within about a minute (a burst of changes is one run). Its own changes don't wake it. List the tables in `reads` too.
+- **`return { wake, zone }`**: run again then. `wake` is a local time with its `zone`, or a `Date`. Each run replaces the last answer, so when someone changes the date there is nothing to cancel. Returning nothing means not until something changes.
+- `data-daily="06:30 America/Los_Angeles"` or `data-every="2 hours"` (5 minutes at least): only for work that really is regular. **Don't use it to check whether it's time yet**: watch the table and return a `wake`. Checking again and again is only right for something outside Potluck that can't tell you it changed; then return a `wake` as far off as will do.
+- Saving a new or changed function, or turning it on, runs it once soon, so that it can say when it next wants to.
+
+**Write it so that running twice does no harm.** A run can be cut off and repeated: look at how things are first, do the outside change, then record it. If it throws (say, the garden can't be reached), it is tried again after 1, 5, 15 and 30 minutes and then hourly for about two days, so let errors out instead of catching them. If it never finishes 3 times in a row, it is turned off.
+
+**What it has:** plain JavaScript, `db.rows` (as in a page), `db.query`, `db.insert`, `db.update`, `db.remove`, `db.connect`, `db.me()`, `time.in(zone, date?)`, `reason` (`data`, `time` or `retry`) and `console.log` (kept with the run). It can use only what the app may use, and nothing that asks a person to confirm. There is no `fetch`, no `import`, no `Intl`, no timers and no page. `Date` is in UTC. A run has half a second of processing, not counting waiting, 90 seconds in all, 200 calls and 32 MB. An app can have 10 functions.
+
+It runs as whoever last changed it or turned it on, and what it writes is theirs. `describe` shows each app's `functions` with `next_run` and `last_run`. After saving one, wait a minute and look at `recent_runs`; `check_app` also says if one failed. The person sees them in the app's top bar and in Settings, and can turn them off there.
+
 ## Rules
 
 - Tables are named `owner.table`. You can only create tables under your own username, and only a table's owner changes its schema.
@@ -295,6 +325,9 @@ When Potluck itself is wrong (a function fails or does something other than this
 | `add_feedback` | `gui_id`, `note`, `path?`, `version?` | the note's `id` |
 | `update_feedback` | `id` (the note's), `done` | `id` |
 | `check_app` | `id` | `{version, fix, devices, slowest_ms}`: what to fix in the latest version, from its code and from how it opened on the `devices` that opened it |
+| `recent_runs` | `id?` (the app), `name?`, `max_runs?` (default 20) | `[{app, name, at, status, reason, ms, cpu, calls, as, error?, log?}]`, newest first. `status`: `running`, `done`, `failed` or `lost` (never finished) |
+| `run_function` | `id`, `name` | runs it within a minute |
+| `set_function` | `id`, `name`, `turned_on` | the app's functions. Turned on, it runs as the person you act for |
 | `report_bug` | `title`, `details`, `gui_id?` | `{id, status, times}` |
 | `bug_reports` | `status?` (`open` by default, `fixed`, `declined`, `all`), `max_reports?` (default 50) | `[{id, title, details, by, agent, app, errors, times, status, note, at, last_at, closed_at}]`, newest first; `errors` are the agent's failed connector calls in the hour before |
 | `update_bug` | `id`, `status` (`open`, `fixed`, `declined`), `note?` (what was done about it) | `id` |

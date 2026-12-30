@@ -217,6 +217,16 @@ button .ico { width: 16px; height: 16px; vertical-align: -3px; margin-right: 2px
 .fb-list li.done .fb-note { text-decoration: line-through; color: var(--muted); }
 .fb-list small { padding-left: 24px; font-size: 12px; }
 .feedback-panel details summary { cursor: pointer; font-size: 13px; margin-bottom: 8px; }
+/* What an app does by itself */
+.functions { position: relative; }
+.functions[hidden] { display: none; }
+.functions .dot { display: none; position: absolute; top: 6px; right: 5px; width: 9px; height: 9px; border-radius: 50%; background: #c43c3c; }
+.functions.failed .dot { display: block; }
+.fn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; }
+.fn-list li { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.fn-list .changes { gap: 8px; margin-top: 4px; }
+.fn-list .row { margin-top: 4px; }
+.fn-error { color: light-dark(#c43c3c, #ff8a80); }
 .sync-panel { position: fixed; z-index: 45; top: 56px; right: 12px; width: min(340px, calc(100vw - 24px)); box-shadow: var(--shadow); }
 .sync-panel[hidden] { display: none; }
 .sync-panel .problems { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; }

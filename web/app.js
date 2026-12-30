@@ -267,6 +267,7 @@ function renderTop(title, g = null, version = null, versionTitle = '') {
     <span class="ver-state" id="verstate" data-label="${version ? `${/^\d+$/.test(version) ? 'v' : ''}${esc(version)}` : ''}" data-about="${esc(versionTitle || `Version ${version} of this app is running on this device`)}"></span>
     <button class="icon-button sync-status" id="syncstatus" aria-controls="syncpanel"><svg viewBox="0 0 24 24" aria-hidden="true">${CLOUDS.idle}</svg><span class="count"></span><span class="dl" aria-hidden="true"></span></button>
     ${g ? `<button class="icon-button feedback" id="feedback" aria-controls="feedbackpanel" aria-label="Feedback on this app" title="Feedback on this app">${icon('message-square-plus')}<span class="count"></span></button>` : ''}
+    ${g ? `<button class="icon-button functions" id="functions" aria-controls="functionspanel" hidden>${icon('timer')}<span class="dot"></span></button>` : ''}
     ${g ? `<button class="icon-button" id="share" aria-controls="sharepanel" aria-label="Sharing" title="Sharing">${icon(groupOf(g)?.personal ? 'lock' : 'users')}</button>` : ''}
     <button class="icon-button" id="copylink" aria-label="Copy link to this page" title="Copy link">${icon('link')}</button>`;
   topBar.querySelector('#menu').onclick = openDrawer;
@@ -277,6 +278,7 @@ function renderTop(title, g = null, version = null, versionTitle = '') {
   topBar.querySelector('#share')?.addEventListener('click', (e) => toggleSharePanel(e, g.id));
   const fb = topBar.querySelector('#feedback');
   if (fb) { fb.onclick = toggleFeedbackPanel; drawFeedback(); }
+  if (g) { topBar.querySelector('#functions').onclick = (e) => toggleFunctionsPanel(e, g.id); drawFunctions(g.id); }
   hydrateTiles(topBar);
   setVersionState(checked());
 }
@@ -607,6 +609,11 @@ function renderSettings() {
         <div id="bugs" class="card"><span class="muted">Loading…</span></div>
       </section>
       <section>
+        <h2>Background functions</h2>
+        <p class="muted" style="margin:0">What apps do by themselves, with nobody looking. Each runs as the person who last changed it or turned it on.</p>
+        <div id="background" class="grid"></div>
+      </section>
+      <section>
         <h2>Connectors</h2>
         <p class="muted" style="margin:0">How apps reach other services and things at home. Your agent adds them; you enter their keys here, never in a chat.</p>
         <div id="connectors" class="grid"></div>
@@ -633,6 +640,7 @@ function renderSettings() {
   };
   main.querySelector('#copyconnector').onclick = act(async (e) => { const b = e.currentTarget; await navigator.clipboard.writeText(CONNECTOR); b.textContent = 'Copied'; });
   renderGroups();
+  renderFunctions();
   renderConnectors();
   renderChanges();
   renderActivity();
@@ -1154,10 +1162,10 @@ function openStore(user) {
   s.onInfo((fresh) => {
     if (s !== store || !fresh?.me) return;
     info = { ...fresh, email: user.email };
-    const [, route] = location.hash.split('/');
+    const [, route, id] = location.hash.split('/');
     if ((!route || route === 'view') && drawer.hidden && !home?.busy) renderDashboard();
-    if (route === 'settings') renderGroups();
-    if (route === 'gui') appChanged();
+    if (route === 'settings') { renderGroups(); renderFunctions(); }
+    if (route === 'gui') { appChanged(); drawFunctions(id); }
     tidyFiles(s).catch((err) => console.warn('[potluck] files not tidied', err));
   });
   s.syncSoon(0);
@@ -1465,8 +1473,8 @@ function toggleFeedbackPanel(e) {
   panel.hidden = !panel.hidden;
   if (!panel.hidden) { drawFeedbackPanel(true); panel.querySelector('#fbnote')?.focus(); }
 }
-function closeFeedbackPanel() { for (const p of document.querySelectorAll('#feedbackpanel, #sharepanel')) p.hidden = true; }
-addEventListener('click', (e) => { if (!e.target.closest('#feedbackpanel, #feedback, #sharepanel, #share')) closeFeedbackPanel(); });
+function closeFeedbackPanel() { for (const p of document.querySelectorAll('#feedbackpanel, #sharepanel, #functionspanel')) p.hidden = true; }
+addEventListener('click', (e) => { if (!e.target.closest('#feedbackpanel, #feedback, #sharepanel, #share, #functionspanel, #functions')) closeFeedbackPanel(); });
 function drawFeedbackPanel(fresh = false) {
   const panel = document.getElementById('feedbackpanel');
   if (!panel) return;
@@ -1502,6 +1510,74 @@ function drawFeedbackPanel(fresh = false) {
     await store.tickFeedback(Number(box.dataset.fbdone), box.checked);
   })));
 }
+// ---------- functions ----------
+
+// What an app does by itself (see llms.txt). The server runs them; here they can be seen, tried and turned off. In an
+// app that has some, the top bar has a button, with a dot when one failed.
+const functionsOf = (id) => info?.guis.find((g) => g.id === id)?.functions ?? [];
+const troubled = (f) => Boolean(f.stopped || (f.on && f.last_run && ['failed', 'lost'].includes(f.last_run.status)));
+const moment = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const functionTitle = (f) => { const t = f.name.replaceAll('-', ' '); return t[0].toUpperCase() + t.slice(1); };
+function functionItem(id, f) {
+  const when = [f.watches.length && `when ${f.watches.map(tableTitle).join(' or ')} changes`, f.every && `every ${f.every}`, f.daily && `daily at ${f.daily.split(' ')[0]}`].filter(Boolean).join(', ') || 'when it asks to';
+  const run = f.last_run, last = !run ? 'Not run yet' : run.status === 'running' ? 'Running now' : `Last ran ${ago(Date.parse(run.at))}${run.status === 'done' ? '' : `: ${run.error}`}`;
+  return `<li data-fn="${esc(id)} ${esc(f.name)}"><strong>${esc(functionTitle(f))}${f.on ? '' : ' <span class="muted">(off)</span>'}</strong>
+    <small class="muted">Runs ${esc(when)}, as ${f.runs_as === info.me ? 'you' : esc(f.runs_as ?? 'nobody')}${f.on && f.next_run ? ` · next ${esc(moment(f.next_run))}` : ''}</small>
+    <small class="${troubled(f) ? 'fn-error' : 'muted'}">${esc(f.stopped ?? last)}</small>
+    <div class="row">${f.on ? '<button data-run>Run now</button>' : ''}<button data-turn="${f.on ? 'off' : 'on'}">Turn ${f.on ? 'off' : 'on'}</button><button data-runs>Recent runs</button></div>
+    <div data-list></div></li>`;
+}
+function wireFunctions(box, redraw) {
+  box.querySelectorAll('[data-fn]').forEach((el) => {
+    const [id, name] = el.dataset.fn.split(' ');
+    el.querySelector('[data-turn]').onclick = act(async (e) => { await online('set_function', { id, name, turned_on: e.currentTarget.dataset.turn === 'on' }); redraw(); });
+    const run = el.querySelector('[data-run]');
+    if (run) run.onclick = act(async () => { await online('run_function', { id, name }); redraw(); toast('It runs within a minute', 3000); });
+    el.querySelector('[data-runs]').onclick = act(async () => {
+      const runs = await rpc('recent_runs', { id, name, max_runs: 10 }).catch((err) => { throw isOffline(err) ? new Error('This needs an internet connection.') : err; });
+      const why = { data: 'its data changed', time: 'it was time', retry: 'trying again' };
+      el.querySelector('[data-list]').innerHTML = `<ul class="changes">${runs.map((r) => `<li><span>${r.status === 'done' ? 'Went fine' : r.status === 'running' ? 'Running now' : `Failed: ${esc(r.error)}`}${r.log ? `<br>${r.log.map(esc).join('<br>')}` : ''}<small class="muted">${esc(moment(r.at))} · ${esc(why[r.reason])}</small></span></li>`).join('') || '<li class="muted">None yet.</li>'}</ul>`;
+    });
+  });
+}
+function drawFunctions(id) {
+  const button = topBar.querySelector('#functions'), list = functionsOf(id);
+  if (!button) return;
+  const failed = list.filter(troubled).length, label = failed ? 'What this app does by itself: something failed' : 'What this app does by itself';
+  button.hidden = !list.length;
+  button.classList.toggle('failed', failed > 0);
+  button.title = label;
+  button.setAttribute('aria-label', label);
+}
+function toggleFunctionsPanel(e, id) {
+  e.stopPropagation();
+  let panel = document.getElementById('functionspanel');
+  const open = !panel || panel.hidden;
+  closeSyncPanel();
+  closeFeedbackPanel();
+  if (!open) return;
+  if (!panel) {
+    panel = Object.assign(document.createElement('div'), { id: 'functionspanel', className: 'sync-panel feedback-panel card' });
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'What this app does by itself');
+    document.body.append(panel);
+  }
+  const draw = () => {
+    panel.innerHTML = `<strong>What this app does by itself</strong><ul class="fn-list">${functionsOf(id).map((f) => functionItem(id, f)).join('')}</ul>`;
+    wireFunctions(panel, () => { draw(); drawFunctions(id); });
+  };
+  panel.hidden = false;
+  draw();
+}
+function renderFunctions() {
+  const box = main.querySelector('#background');
+  if (!box) return;
+  const apps = info.guis.filter((g) => g.functions?.length).sort((a, b) => b.functions.some(troubled) - a.functions.some(troubled) || a.name.localeCompare(b.name));
+  box.innerHTML = apps.map((g) => `<div class="card"><strong>${tile(g, 'sm')} ${esc(g.name)}</strong><ul class="fn-list">${g.functions.map((f) => functionItem(g.id, f)).join('')}</ul></div>`).join('') || '<span class="muted">None yet. Your agent adds them to apps.</span>';
+  hydrateTiles(box);
+  wireFunctions(box, renderFunctions);
+}
+
 const decodeSafe = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
 
 // ---------- groups, sharing and what an app may use ----------

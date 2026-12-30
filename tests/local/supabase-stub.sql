@@ -21,3 +21,12 @@ create table storage.objects (id uuid primary key default gen_random_uuid(), buc
 create function storage.foldername(name text) returns text[] language sql immutable as $$ select string_to_array(name, '/') $$;
 create publication supabase_realtime;
 grant anon, authenticated, service_role to postgres;
+-- pg_cron and pg_net: jobs and calls are only noted, and a test carries them out.
+create schema cron;
+create table cron.job (jobname text primary key, schedule text, command text);
+create table cron.job_run_details (start_time timestamptz);
+create function cron.schedule(job_name text, schedule text, command text) returns bigint language sql as $$ insert into cron.job values (job_name, schedule, command); select 1::bigint $$;
+create schema net;
+create table net.calls (id bigint generated always as identity, url text, body jsonb);
+create function net.http_post(url text, body jsonb default '{}', params jsonb default '{}', headers jsonb default '{}', timeout_milliseconds int default 5000) returns bigint language sql as $$
+  insert into net.calls (url, body) values (url, body) returning id $$;

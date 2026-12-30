@@ -53,7 +53,7 @@ function api(pool) {
     }
     return argTypes.get(fn);
   }
-  async function call(fn, args = {}, { user = null, key = null, service = false } = {}) {
+  async function call(fn, args = {}, { user = null, key = null, run = null, service = false } = {}) {
     if (!/^[a-z_][a-z0-9_]*$/.test(fn)) throw new Error('bad function name');
     const types = await typesOf(fn);
     const names = Object.keys(args);
@@ -70,7 +70,7 @@ function api(pool) {
       await client.query('begin');
       await client.query(`select set_config('role', $1, true), set_config('request.jwt.claims', $2, true), set_config('request.headers', $3, true)`,
         [service ? 'service_role' : user ? 'authenticated' : 'anon', JSON.stringify(user ? { sub: user.id, email: user.email, role: 'authenticated' } : { role: 'anon' }),
-         JSON.stringify(key ? { 'x-potluck-key': key } : {})]);
+         JSON.stringify({ ...(key && { 'x-potluck-key': key }), ...(run && { 'x-potluck-run': run }) })]);
       const { rows } = await client.query(sql, values);
       await client.query('commit');
       return rows[0].r;
@@ -132,7 +132,7 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
     if (m && req.method === 'POST') {
       stats.rpc.push(m[1]);
       try {
-        const data = await db.call(m[1], body ? JSON.parse(body) : {}, { user: userFromToken(req.headers.authorization), key: req.headers['x-potluck-key'], service: req.headers.apikey === 'test-service-key' });
+        const data = await db.call(m[1], body ? JSON.parse(body) : {}, { user: userFromToken(req.headers.authorization), key: req.headers['x-potluck-key'], run: req.headers['x-potluck-run'], service: req.headers.apikey === 'test-service-key' });
         return json(res, 200, data);
       } catch (err) {
         return json(res, err.status || 400, { message: err.message, code: err.code || '' });
@@ -140,7 +140,7 @@ export async function startServers(db, { apiPort = 54321, webPort = null, versio
     }
     const f = functions[url.pathname.match(/^\/functions\/v1\/([a-z]+)$/)?.[1]]; // functions run with Deno by a test
     if (f) {
-      const r = await fetch(f, { method: req.method, headers: Object.fromEntries(['apikey', 'authorization', 'content-type', 'x-potluck-key'].filter((h) => req.headers[h]).map((h) => [h, req.headers[h]])), body: raw });
+      const r = await fetch(f, { method: req.method, headers: Object.fromEntries(['apikey', 'authorization', 'content-type', 'x-potluck-key', 'x-potluck-run'].filter((h) => req.headers[h]).map((h) => [h, req.headers[h]])), body: raw });
       res.writeHead(r.status, { ...cors, 'Content-Type': 'application/json' });
       return res.end(await r.text());
     }

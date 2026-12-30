@@ -33,9 +33,10 @@ async function rpc(fn: string, args: unknown, headers: Record<string, string>) {
 }
 const admin = (fn: string, args: unknown) => rpc(fn, args, { apikey: SERVICE, Authorization: `Bearer ${SERVICE}` });
 function caller(req: Request) {
-  const key = req.headers.get("x-potluck-key"), auth = req.headers.get("authorization");
+  const key = req.headers.get("x-potluck-key"), run = req.headers.get("x-potluck-run"), auth = req.headers.get("authorization");
   const headers: Record<string, string> = { apikey: ANON };
-  if (key) headers["x-potluck-key"] = key;
+  if (run) headers["x-potluck-run"] = run; // an app's function, from supabase/functions/run
+  else if (key) headers["x-potluck-key"] = key;
   else if (auth && auth !== `Bearer ${ANON}`) headers.Authorization = auth;
   else throw new Refusal("Sign in, or send your agent key in the x-potluck-key header", 401);
   return (fn: string, args: unknown) => rpc(fn, args, headers);

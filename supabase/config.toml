@@ -442,3 +442,7 @@ verify_jwt = false
 # Connectors: it checks who is calling through the database.
 [functions.connect]
 verify_jwt = false
+
+# App functions: a call only carries out what is already due, so anyone may make one.
+[functions.run]
+verify_jwt = false
